@@ -47,7 +47,7 @@ The public file is enough for milestone 6: CI replays recorded answers against t
 - With an ID it takes that posting. Without one it offers the next candidate: a posting that has a decision on the dashboard and is not yet a case, newest decision first. `--dropped` offers postings that the rules dropped, so the set also holds cases of that kind.
 - It prints title, company, location, remote flag and the description, as the judge would read them.
 - It asks for the mark: `y`, `n`, or `s` to skip the posting. For a posting with a decision it proposes a mark, yes for "Applied" and no for "Not for me", and Enter accepts it.
-- It asks for the slice tags and proposes those it can see from the data: `remote` or `onsite` from the remote flag, `student` and `junior` from the title words of the profile, `rules-dropped` from the rule result.
+- It asks for the slice tags and proposes those it can see from the data: `remote` or `onsite` from the remote flag, `student` and `junior` from words in the title, `rules-dropped` from the rule result.
 - It replaces the company name in title and description by the case ID. It refuses to store a case whose snapshot still holds the company name, in any letter case, and names the field.
 - It assigns the split so that two of three cases go to `dev`, in the order of adding, and it never moves a stored case to the other split.
 - It appends the case to the private file and its public line to the public file. A posting that is already a case is refused.
