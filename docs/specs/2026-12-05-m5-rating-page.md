@@ -29,7 +29,9 @@ A rating holds:
 
 The case number, the set and the snapshot are fixed by the first rating. Rating the same posting again changes the fit and the time only. A stored posting is updated in place when its text changes, so without the snapshot a rating could end up attached to a text that nobody rated.
 
-Linked postings share one rating and are offered once. A rating also covers every posting with the company and title that were rated. So a copy that loses its link, or the same job posted again under a new number, is not rated a second time.
+Linked postings share one rating and are offered once.
+
+A posting with the company and title of a rated one, and no link to it, is the same job in another place, posted again, or a copy that lost its link. It is offered and gets its own rating, because the place or the text can differ. It goes to the set of the first one, so no job is tuned on and then tested on. A job that is posted twice then counts twice within its set.
 
 Two postings that were rated apart can be linked later. Both ratings stay stored. The one given first counts, and the other is marked as replaced by it and is left out of the set.
 
@@ -101,7 +103,7 @@ The ratings and the snapshots stay in the database and in `labels.jsonl`, both u
 11. A version 4 database opens, is upgraded to version 5 and keeps every row.
 12. In a browser, the key `4` rates the posting on the page and `B` opens it again with its rating marked.
 13. Two rated postings that are linked later count as one rating, the first one, and are in one set.
-14. A copy that loses its link to a rated posting, and a rated job posted again, are not offered.
+14. A posting with the company and title of a rated one is offered, gets its own rating, and is in the set of the first.
 15. A first rating for a posting that changed after the page was opened is not stored.
 16. Changed ratings do not shift which posting of a fit value goes to `test`.
 17. A copy file that holds ratings the database does not is kept under another name.

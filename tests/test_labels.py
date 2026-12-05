@@ -153,19 +153,25 @@ def test_links_made_one_after_another_never_leave_one_job_in_both_sets(store: St
         assert counted is not None and counted.case == 1
 
 
-def test_a_job_renamed_to_the_rated_title_of_another_counts_once(store: Store) -> None:
-    first = saved(store, posting(1, title="Data Engineer"))
-    saved_rows = [first, saved(store, posting(2)), saved(store, posting(3, title="Data Analyst"))]
-    for row in saved_rows:
+def test_a_job_renamed_to_the_rated_title_of_another_keeps_its_own_rating(store: Store) -> None:
+    rows = [
+        saved(store, posting(1, title="Data Engineer")),
+        saved(store, posting(2)),
+        saved(store, posting(3, title="Data Analyst")),
+    ]
+    for row in rows:
         store.label(row, 4, T1)
-    assert [label.split for label in store.labels()] == ["dev", "dev", "test"]
     # The first job gets another title, and then the third gets the title the first had.
     store.save(posting(1, title="Platform Engineer"), T2)
     store.save(posting(3, title="Data Engineer"), T2)
-    assert [(label.case, label.split) for label in store.labels()] == [(1, "dev"), (2, "dev")]
-    assert [label.replaced_by for label in store.labels(replaced=True)] == [None, None, 1]
-    counted = store.label_of(saved_rows[2])
-    assert counted is not None and counted.case == 1
+    # Each rating keeps the text it was given for, and the two texts were never the same.
+    assert [(label.case, label.title) for label in store.labels()] == [
+        (1, "Data Engineer"),
+        (2, "Role 2"),
+        (3, "Data Analyst"),
+    ]
+    counted = store.label_of(rows[2])
+    assert counted is not None and counted.case == 3
 
 
 def test_fingerprint_keeps_the_fields_of_a_posting_apart() -> None:
@@ -215,24 +221,42 @@ def test_two_rated_postings_that_are_linked_later_keep_one_rating(store: Store) 
     assert store.unlabelled_groups(PROFILE_HASH, RULES) == []
 
 
-def test_a_copy_that_loses_its_link_is_not_offered_again(store: Store) -> None:
+def fill_two(store: Store) -> None:
+    """Rate two other jobs 4, so the next first rating of 4 is the one for the test set."""
+    for number in (91, 92):
+        store.label(saved(store, posting(number)), 4, T1)
+
+
+def test_a_copy_that_loses_its_link_is_rated_into_the_set_of_the_original(store: Store) -> None:
+    fill_two(store)
     original = saved(store, posting(1, title="Data Engineer"))
     copy = saved(store, posting(2, source="lever", board="northwind", title="Data Engineer"))
-    store.label(original, 4, T1)
-    # The original gets another title, so the copy stands alone with the text that was rated.
+    first = store.label(original, 4, T1)
+    assert first is not None and first.split == "test"
+    # The original gets another title, so the copy stands alone with the title that was rated.
     store.save(posting(1, title="Platform Engineer"), T2)
-    stored = store.get("lever", "northwind", "2")
-    assert stored is not None and stored.duplicate_of is None
-    assert store.unlabelled_groups(PROFILE_HASH, RULES) == []
+    assert [stored.id for stored in store.unlabelled_groups(PROFILE_HASH, RULES)] == [copy]
+    # By the rounds alone it would go to the set to tune on. It follows the original.
     again = store.label(copy, 2, T2)
-    assert again is not None and (again.case, again.fit) == (1, 2)
-    assert len(store.labels(replaced=True)) == 1
+    assert again is not None and (again.case, again.fit, again.split) == (4, 2, "test")
+    assert first == store.label_of(original)
 
 
-def test_a_rated_job_posted_again_under_a_new_number_is_not_offered(store: Store) -> None:
-    store.label(saved(store, posting(1, title="Data Engineer")), 4, T1)
-    saved(store, posting(2, title="Data Engineer"))
-    assert store.unlabelled_groups(PROFILE_HASH, RULES) == []
+def test_a_rated_job_posted_again_is_offered_and_goes_to_the_same_set(store: Store) -> None:
+    fill_two(store)
+    first = store.label(saved(store, posting(1, title="Data Engineer")), 4, T1)
+    assert first is not None and first.split == "test"
+    again = saved(store, posting(2, title="Data Engineer", location="Porto"))
+    assert [stored.id for stored in store.unlabelled_groups(PROFILE_HASH, RULES)] == [again]
+    # The same job in another place gets its own rating, in the set of the first.
+    for fit in (4, 1):
+        second = store.label(again, fit, T2)
+        assert second is not None and (second.case, second.split) == (4, "test")
+    third = store.label(saved(store, posting(3, title="Data Engineer")), 5, T2)
+    assert third is not None and third.split == "test"
+    # A job with another title follows the rounds as before.
+    other = store.label(saved(store, posting(4)), 5, T2)
+    assert other is not None and other.split == "dev"
 
 
 def test_two_ratings_of_one_job_at_the_same_moment_give_one_rating(tmp_path: Path) -> None:

@@ -15,7 +15,8 @@ The technical design planned marks of yes or no, because neighbouring grades are
 * The postings are offered in a fixed mixed order that does not follow age, verdict or decision.
 * A rating keeps a snapshot of the text that was shown, a case number and its set. Only the fit and its time can change afterwards.
 * Within each fit value, every third posting goes to the test set and the others to the set to tune on. The first rating of a posting is the one that counts for this.
-* One job has one rating that counts. A rating covers the linked postings and every posting with the rated company and title. Of two ratings that turn out to be for one job, the first counts.
+* Linked postings have one rating that counts. Of two ratings that turn out to be for linked postings, the first counts.
+* A posting with the company and title of a rated one gets its own rating and goes to the same set.
 * The ratings stay in the database, with a second copy in a file beside it. Neither is committed.
 
 ## Consequences

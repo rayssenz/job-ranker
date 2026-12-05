@@ -369,14 +369,9 @@ class Store:
         Two postings that were rated apart can be linked later. Both ratings stay stored,
         and the later one is marked as replaced, so one job is never in both sets.
         """
-        # A rating belongs to the group of its posting, and to every group that holds a
-        # posting with the company and title that were rated, as `label_of` looks it up.
         rows = self._db.execute(
             f"SELECT l.case_no, l.replaced_by, {_GROUP.format('p')} AS grp FROM labels l"
-            " JOIN postings p ON p.id = l.posting_id"
-            f" UNION SELECT l.case_no, l.replaced_by, {_GROUP.format('p')} FROM labels l"
-            " JOIN postings p ON p.match_key = l.match_key WHERE l.match_key != ''"
-            " ORDER BY 1"
+            " JOIN postings p ON p.id = l.posting_id ORDER BY l.case_no"
         ).fetchall()
         # A replaced rating still ties its posting to the rating that counts. So the
         # ratings of one group, replaced or not, must all lead to the same one.
@@ -767,18 +762,11 @@ class Store:
         )
 
     def label_of(self, posting_id: int) -> Label | None:
-        """The rating that counts for the job of this posting, if it has one.
-
-        A rating covers the group of the rated posting, and every posting with the company
-        and title that were rated. So a copy that lost its link, or the same job posted
-        again under a new number, is not rated a second time.
-        """
+        """The rating that counts for the group of this posting, if it has one."""
         row = self._db.execute(
             "SELECT * FROM labels WHERE case_no = ("
             "  SELECT COALESCE(l.replaced_by, l.case_no) FROM labels l"
-            f"  WHERE l.posting_id IN ({_MEMBERS}) OR (l.match_key != '' AND l.match_key IN"
-            f"    (SELECT k.match_key FROM postings k WHERE k.id IN ({_MEMBERS})))"
-            "  ORDER BY l.case_no LIMIT 1)",
+            f"  WHERE l.posting_id IN ({_MEMBERS}) ORDER BY l.case_no LIMIT 1)",
             {"id": posting_id},
         ).fetchone()
         return None if row is None else self._label(row)
@@ -825,6 +813,16 @@ class Store:
             # jobs. A changed rating is not counted again, so the mix does not drift.
             same = self._db.execute("SELECT COUNT(*) FROM labels WHERE first_fit = ?", (fit,))
             split = "test" if same.fetchone()[0] % SPLIT_ROUND == SPLIT_ROUND - 1 else "dev"
+            # A posting with the company and title of a rated one is the same job in
+            # another place or posted again. It gets its own rating and goes to the set
+            # of the first, so no job is tuned on and then tested on.
+            twin = self._db.execute(
+                "SELECT split FROM labels WHERE match_key = ? AND match_key != ''"
+                " ORDER BY case_no LIMIT 1",
+                (row["match_key"],),
+            ).fetchone()
+            if twin is not None:
+                split = twin["split"]
             self._db.execute(
                 "INSERT INTO labels (posting_id, fit, first_fit, split, match_key, company, title,"
                 " location, remote, description, labelled_at)"
@@ -864,18 +862,17 @@ class Store:
         return [self._label(row) for row in rows]
 
     def unlabelled_groups(self, profile_hash: str, rules_version: int) -> list[StoredPosting]:
-        """The passing groups, decided or not, whose job has no rating."""
-        rows = self._db.execute(
-            f"SELECT {_GROUP.format('p')}, l.match_key FROM labels l"
-            " JOIN postings p ON p.id = l.posting_id"
-        ).fetchall()
-        rated = {row[0] for row in rows}
-        keys = {row[1] for row in rows if row[1]}
+        """The passing groups, decided or not, that have no rating on any member."""
+        rated = {
+            row[0]
+            for row in self._db.execute(
+                f"SELECT {_GROUP.format('p')} FROM labels l JOIN postings p ON p.id = l.posting_id"
+            )
+        }
         return [
             stored
             for stored in self._passed(profile_hash, rules_version)
             if (stored.duplicate_of or stored.id) not in rated
-            and stored.posting.match_key not in keys
         ]
 
     def run_summaries(self, limit: int) -> list[RunSummary]:
