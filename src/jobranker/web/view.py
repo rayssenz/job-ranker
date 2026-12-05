@@ -1,7 +1,10 @@
 """Small pure helpers that turn stored postings into what a card shows."""
 
+import hashlib
+import json
 import re
 import unicodedata
+from collections.abc import Collection
 from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 
@@ -18,6 +21,10 @@ SOURCE_NAMES = {
     "linkedin": "LinkedIn",
 }
 _LINK_SCHEMES = frozenset({"http", "https"})
+# Raised when `text_lines` cuts a text in another way, so older stored titles are not used.
+LINES_VERSION = 1
+# The longest line that is shown as the title of a section.
+TITLE_LENGTH = 100
 # The longest line, in characters and in words, that can be the title of a section.
 _HEADING_LENGTH = 60
 _HEADING_WORDS = 8
@@ -131,21 +138,39 @@ def _unglued(text: str) -> str:
     return "\n".join(parts)
 
 
-def outline(text: str) -> list[tuple[str, str]]:
-    """The text of a posting as blocks to show: ("head", line) or ("text", line).
-
-    Only how the text is shown changes. Every character stays, in its order, and only
-    the breaks between the blocks are new.
-    """
+def text_lines(text: str) -> list[str]:
+    """The lines of a posting text, with the breaks put back that a source dropped."""
     if text.count("\n") < _FEW_BREAKS and len(text) > _HEADING_LENGTH:
         text = _unglued(text)
     lines = [" ".join(line.split()) for line in text.splitlines()]
-    lines = [line for line in lines if line]
+    return [line for line in lines if line]
+
+
+def outline_key(text: str) -> str:
+    """Names the lines of a text, so stored titles are used only for the lines they name."""
+    joined = json.dumps([LINES_VERSION, text], ensure_ascii=False)
+    return hashlib.sha256(joined.encode()).hexdigest()
+
+
+def outline(text: str, titles: Collection[int] | None = None) -> list[tuple[str, str]]:
+    """The text of a posting as blocks to show: ("head", line) or ("text", line).
+
+    `titles` are the numbers of the lines that a model named as titles of sections.
+    Without them the titles are guessed from the shape of the lines. Only how the text is
+    shown changes. Every character stays, in its order, and only the breaks between the
+    blocks are new.
+    """
+    lines = text_lines(text)
     blocks: list[tuple[str, str]] = []
     for index, line in enumerate(lines):
         before = lines[index - 1] if index else None
         after = lines[index + 1] if index + 1 < len(lines) else None
-        if _is_heading(line, before, after):
+        if titles is None:
+            head = _is_heading(line, before, after)
+        else:
+            # A whole paragraph is never shown as a title, whatever was named.
+            head = index in titles and len(line) <= TITLE_LENGTH
+        if head:
             blocks.append(("head", line))
         else:
             blocks.extend(("text", part) for part in _paragraphs(line))

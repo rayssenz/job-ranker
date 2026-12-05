@@ -94,6 +94,97 @@ def _number(value: object) -> float:
     return value
 
 
+def command(program: str, schema: Mapping[str, Any], system: str, model: str) -> list[str]:
+    """The call of `claude -p` for one answer: no tools, no settings and no saved session."""
+    return [
+        program,
+        "-p",
+        "--output-format",
+        "json",
+        "--json-schema",
+        json.dumps(schema),
+        # No tools: the model can read no file and run no command.
+        "--tools",
+        "",
+        "--no-session-persistence",
+        # No user or project settings, so no hook is loaded.
+        "--setting-sources",
+        "",
+        # No server of the machine or the account, so no tool comes in that way either.
+        "--strict-mcp-config",
+        # No skill and no command.
+        "--disable-slash-commands",
+        "--system-prompt",
+        system,
+        "--model",
+        model,
+    ]
+
+
+def run(call: list[str], text: str, timeout: float) -> str:
+    """Run one call with `text` on standard input and give back what it printed."""
+    # The text goes in on standard input and never on the command line, where other
+    # programs of the machine could read it. The folder is empty, so nothing of a project
+    # is found from it.
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            done = subprocess.run(
+                call,
+                input=text,
+                capture_output=True,
+                # Fixed, so the text does not depend on the language settings of the terminal.
+                encoding="utf-8",
+                cwd=folder,
+                timeout=timeout,
+                check=False,
+            )
+    except subprocess.TimeoutExpired:
+        raise JudgeFailure("timeout") from None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        # A ValueError is text that cannot be encoded or decoded.
+        raise JudgeFailure("error") from None
+    return done.stdout
+
+
+def read_result(output: str) -> dict[str, Any]:
+    """The result of one call, which holds a structured answer. Else a failure or a limit."""
+    # A failure inside the run is printed as the result, so the output is read whatever
+    # the exit code was. Nothing of it is put into a failure.
+    try:
+        result: Any = json.loads(output)
+    except ValueError:
+        raise JudgeFailure("not JSON") from None
+    if not isinstance(result, dict):
+        raise JudgeFailure("not JSON")
+    if result.get("is_error"):
+        message = result.get("result")
+        if isinstance(message, str):
+            if message.startswith(_SPEND_LIMIT_STARTS):
+                raise LimitReached(spend=True)
+            if message.startswith(_PLAN_LIMIT_STARTS):
+                raise LimitReached(spend=any(word in message for word in _SPEND_WORDS))
+        raise JudgeFailure("error")
+    if result.get("structured_output") is None:
+        raise JudgeFailure("no answer")
+    return result
+
+
+def usage_of(result: Mapping[str, Any]) -> tuple[int, int, int, float]:
+    """Input tokens, output tokens, milliseconds and notional cost of one call."""
+    usage = result.get("usage")
+    usage = usage if isinstance(usage, dict) else {}
+    return (
+        int(
+            _number(usage.get("input_tokens"))
+            + _number(usage.get("cache_creation_input_tokens"))
+            + _number(usage.get("cache_read_input_tokens"))
+        ),
+        int(_number(usage.get("output_tokens"))),
+        int(_number(result.get("duration_ms"))),
+        float(_number(result.get("total_cost_usd"))),
+    )
+
+
 class ClaudeCodeJudge:
     """Runs `claude -p` once per posting, with no tools, no settings and no saved session."""
 
@@ -108,90 +199,21 @@ class ClaudeCodeJudge:
         self._program = program
         self._timeout = timeout
 
-    def _command(self) -> list[str]:
-        return [
-            self._program,
-            "-p",
-            "--output-format",
-            "json",
-            "--json-schema",
-            json.dumps(ANSWER_SCHEMA),
-            # No tools: the model can read no file and run no command.
-            "--tools",
-            "",
-            "--no-session-persistence",
-            # No user or project settings, so no hook is loaded.
-            "--setting-sources",
-            "",
-            # No server of the machine or the account, so no tool comes in that way either.
-            "--strict-mcp-config",
-            # No skill and no command.
-            "--disable-slash-commands",
-            "--system-prompt",
-            prompt.SYSTEM,
-            "--model",
-            self.model,
-        ]
-
     def judge(self, posting: Posting, profile: Profile) -> Verdict:
         text, cut = prompt.build(posting, profile)
-        # The posting goes in on standard input and never on the command line, where other
-        # programs of the machine could read it. The folder is empty, so nothing of a project
-        # is found from it.
-        try:
-            with tempfile.TemporaryDirectory() as folder:
-                done = subprocess.run(
-                    self._command(),
-                    input=text,
-                    capture_output=True,
-                    # Fixed, so the text does not depend on the language settings of the terminal.
-                    encoding="utf-8",
-                    cwd=folder,
-                    timeout=self._timeout,
-                    check=False,
-                )
-        except subprocess.TimeoutExpired:
-            raise JudgeFailure("timeout") from None
-        except (OSError, subprocess.SubprocessError, ValueError):
-            # A ValueError is text that cannot be encoded or decoded.
-            raise JudgeFailure("error") from None
-        return self._read(done.stdout, cut)
-
-    def _read(self, output: str, cut: bool) -> Verdict:
-        # A failure inside the run is printed as the result, so the output is read whatever
-        # the exit code was. Nothing of it is put into a failure.
-        try:
-            result: Any = json.loads(output)
-        except ValueError:
-            raise JudgeFailure("not JSON") from None
-        if not isinstance(result, dict):
-            raise JudgeFailure("not JSON")
-        if result.get("is_error"):
-            message = result.get("result")
-            if isinstance(message, str):
-                if message.startswith(_SPEND_LIMIT_STARTS):
-                    raise LimitReached(spend=True)
-                if message.startswith(_PLAN_LIMIT_STARTS):
-                    raise LimitReached(spend=any(word in message for word in _SPEND_WORDS))
-            raise JudgeFailure("error")
-        if result.get("structured_output") is None:
-            raise JudgeFailure("no answer")
+        call = command(self._program, ANSWER_SCHEMA, prompt.SYSTEM, self.model)
+        result = read_result(run(call, text, self._timeout))
         try:
             answer = Answer.model_validate(result["structured_output"])
         except ValidationError:
             raise JudgeFailure("bad answer") from None
-        usage = result.get("usage")
-        usage = usage if isinstance(usage, dict) else {}
+        input_tokens, output_tokens, duration_ms, cost_usd = usage_of(result)
         return to_verdict(
             answer,
             cut=cut,
             model=self.model,
-            input_tokens=int(
-                _number(usage.get("input_tokens"))
-                + _number(usage.get("cache_creation_input_tokens"))
-                + _number(usage.get("cache_read_input_tokens"))
-            ),
-            output_tokens=int(_number(usage.get("output_tokens"))),
-            duration_ms=int(_number(result.get("duration_ms"))),
-            cost_usd=float(_number(result.get("total_cost_usd"))),
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            duration_ms=duration_ms,
+            cost_usd=cost_usd,
         )

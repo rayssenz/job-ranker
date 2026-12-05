@@ -16,19 +16,21 @@ import uvicorn
 from fastapi import FastAPI
 from rich.console import Console
 
-from jobranker import judging
+from jobranker import judging, outlining
 from jobranker.collect import DEFAULT_MAX_RESULTS, collect, utc_now
 from jobranker.config import ConfigError, load_companies, load_searches, read_token
 from jobranker.display import RunDisplay, summary
-from jobranker.judge.base import Judge, JudgeFailure, JudgeUnavailable
+from jobranker.judge.base import Judge, JudgeFailure, JudgeUnavailable, LimitReached
 from jobranker.judge.claude_code import DEFAULT_MODEL, ClaudeCodeJudge, check_ready
-from jobranker.labels import TARGET, read_backup
+from jobranker.labels import TARGET, read_backup, shuffled
 from jobranker.models import Verdict
+from jobranker.outlining import ClaudeCodeOutliner, Outliner
 from jobranker.profile import EXAMPLE, Profile, ProfileError, load_profile
 from jobranker.rules import RULES_VERSION, Reason
 from jobranker.screening import apply_rules
 from jobranker.sources import linkedin
 from jobranker.store import FITS, Store, StoredPosting, StoreError
+from jobranker.web import view
 from jobranker.web.app import create_app
 
 FEED_TIMEOUT_SECONDS = 20.0
@@ -290,6 +292,98 @@ def make_judge(model: str) -> Judge:
     """The real judge, after the checks that it can run and is not billed. Tests replace this."""
     check_ready()
     return ClaudeCodeJudge(model)
+
+
+def make_outliner(model: str) -> Outliner:
+    """The real outliner, after the same checks as the judge. Tests replace this."""
+    check_ready()
+    return ClaudeCodeOutliner(model)
+
+
+DEFAULT_OUTLINE_LIMIT = 10
+
+
+@app.command("outline")
+def outline_command(
+    profile: ProfileOption = Path("profile.yaml"),
+    db: DatabaseOption = Path("data/ranker.db"),
+    limit: Annotated[
+        int, typer.Option(min=1, help="Most postings to send in this run.")
+    ] = DEFAULT_OUTLINE_LIMIT,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Print how many postings wait, and send nothing.")
+    ] = False,
+    model: Annotated[str, typer.Option(help="The model that names the titles.")] = DEFAULT_MODEL,
+) -> None:
+    """Have Claude name the section titles in the next postings of the rating page.
+
+    Sends the start of each line of a posting to the model provider through Claude Code,
+    on its plan login. Sends no profile. Changes how a text is shown and nothing else.
+    """
+    loaded, store = _open(profile, db)
+    with store:
+        apply_rules(store, loaded, utc_now())
+        # The order of the rating page, so the next postings to rate come first.
+        waiting = [
+            stored
+            for stored in shuffled(store.unlabelled_groups(loaded.digest, RULES_VERSION))
+            if view.text_lines(stored.posting.description)
+            and store.outline_of(view.outline_key(stored.posting.description)) is None
+        ]
+        if dry_run:
+            noun = "posting waits" if len(waiting) == 1 else "postings wait"
+            typer.echo(f"{len(waiting)} {noun} for titles")
+            return
+        try:
+            outliner = make_outliner(model)
+        except JudgeUnavailable as error:
+            typer.echo(str(error), err=True)
+            raise typer.Exit(1) from None
+        done = failed = row = 0
+        tokens_in = tokens_out = milliseconds = 0
+        cost = 0.0
+        stopped = None
+        for stored in waiting[:limit]:
+            text = stored.posting.description
+            try:
+                named = outliner.titles(view.text_lines(text))
+            except LimitReached as reached:
+                stopped = judging.SPEND_LIMIT if reached.spend else judging.PLAN_LIMIT
+                break
+            except JudgeFailure as failure:
+                failed += 1
+                row += 1
+                typer.echo(f"failed: {failure.reason}")
+                if row == judging.FAILURES_IN_A_ROW:
+                    stopped = judging.FAILURES
+                    break
+                continue
+            row = 0
+            done += 1
+            tokens_in += named.input_tokens
+            tokens_out += named.output_tokens
+            milliseconds += named.duration_ms
+            cost += named.cost_usd
+            store.save_outline(
+                view.outline_key(text),
+                named.lines,
+                model=named.model,
+                prompt_version=outlining.PROMPT_VERSION,
+                input_tokens=named.input_tokens,
+                output_tokens=named.output_tokens,
+                duration_ms=named.duration_ms,
+                cost_usd=named.cost_usd,
+                now=utc_now(),
+            )
+            typer.echo(f"{done}: {len(named.lines)} titles")
+    typer.echo(f"done {done}, failed {failed}, waiting {len(waiting) - done}")
+    typer.echo(
+        f"tokens in {tokens_in}, out {tokens_out}, {milliseconds / 1000:.1f} s,"
+        f" notional cost ${cost:.4f}"
+    )
+    if stopped is not None:
+        typer.echo(STOP_MESSAGES[stopped], err=True)
+        raise typer.Exit(1)
 
 
 def _report(stored: StoredPosting, outcome: Verdict | JudgeFailure) -> None:

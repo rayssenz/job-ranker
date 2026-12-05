@@ -464,6 +464,10 @@ def create_app(
                 return job, len(waiting)
         return None, len(waiting)
 
+    def blocks_of(store: Store, text: str) -> list[tuple[str, str]]:
+        # Titles that a model named for this text are used. Without them they are guessed.
+        return view.outline(text, store.outline_of(view.outline_key(text)))
+
     def rated_job(label: Label) -> RateJob:
         # The text that was rated is shown, not the posting as it is now.
         return RateJob(
@@ -509,7 +513,7 @@ def create_app(
                 count=len(labels),
                 words=f"of about {TARGET} {_noun(TARGET, 'job', 'jobs')} rated",
                 job=shown,
-                blocks=[] if shown is None else view.outline(shown.description),
+                blocks=[] if shown is None else blocks_of(store, shown.description),
                 editing=known is not None,
                 changed=changed == "1",
                 scale=_SCALE,

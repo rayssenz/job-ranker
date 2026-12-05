@@ -14,7 +14,7 @@ from typing import Self
 
 from jobranker.models import Posting, Remote, Verdict
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _SCHEMA_V1 = """
 CREATE TABLE postings (
@@ -119,8 +119,32 @@ CREATE TABLE labels (
 );
 """
 
+# Which lines of a posting text are titles of sections, as a model named them. The key
+# names the text and the way it was cut into lines. It is used to show a text and for
+# nothing else.
+_SCHEMA_V6 = """
+CREATE TABLE outlines (
+  text_key TEXT PRIMARY KEY,
+  titles TEXT NOT NULL,
+  model TEXT NOT NULL,
+  prompt_version INTEGER NOT NULL,
+  input_tokens INTEGER NOT NULL,
+  output_tokens INTEGER NOT NULL,
+  duration_ms INTEGER NOT NULL,
+  cost_usd REAL NOT NULL,
+  created_at TEXT NOT NULL
+);
+"""
+
 # Step n brings a database from version n - 1 to version n.
-_STEPS = {1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4, 5: _SCHEMA_V5}
+_STEPS = {
+    1: _SCHEMA_V1,
+    2: _SCHEMA_V2,
+    3: _SCHEMA_V3,
+    4: _SCHEMA_V4,
+    5: _SCHEMA_V5,
+    6: _SCHEMA_V6,
+}
 
 # A result counts only for the posting text, the profile and the rules it was computed for.
 _CURRENT = (
@@ -860,6 +884,43 @@ class Store:
             {"all": replaced},
         ).fetchall()
         return [self._label(row) for row in rows]
+
+    def outline_of(self, text_key: str) -> tuple[int, ...] | None:
+        """The line numbers stored as titles for this text, or None when none are stored."""
+        row = self._db.execute(
+            "SELECT titles FROM outlines WHERE text_key = ?", (text_key,)
+        ).fetchone()
+        return None if row is None else tuple(json.loads(row["titles"]))
+
+    def save_outline(
+        self,
+        text_key: str,
+        titles: Sequence[int],
+        *,
+        model: str,
+        prompt_version: int,
+        input_tokens: int,
+        output_tokens: int,
+        duration_ms: int,
+        cost_usd: float,
+        now: datetime,
+    ) -> None:
+        """Store the titles of one text, in place of older ones."""
+        with self._db:
+            self._db.execute(
+                "INSERT OR REPLACE INTO outlines VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    text_key,
+                    json.dumps(list(titles)),
+                    model,
+                    prompt_version,
+                    input_tokens,
+                    output_tokens,
+                    duration_ms,
+                    cost_usd,
+                    _to_text(now),
+                ),
+            )
 
     def set_conflicts(self) -> list[tuple[int, int]]:
         """Pairs of cases that count, are one job, and are in different sets.
