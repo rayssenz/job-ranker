@@ -114,7 +114,7 @@ A Hermes scheduled job runs the program. It is created with `hermes cron create 
 
 ### Marking postings
 
-A `cases add` command shows a stored posting, takes a yes or no and the slice tags, replaces the company name, and appends the case to the evaluation set. It refuses to write a case that still contains the company name.
+The page **Rate** of the dashboard shows one stored posting at a time and takes a fit from 1 to 5 with one key. It shows nothing the judge said and no decision. A rating keeps a snapshot of the text that was shown. The details are in the milestone 5 spec and in decision record 0011.
 
 ### Limits
 
@@ -122,8 +122,8 @@ A run judges at most 40 postings by default. A judge failure stores nothing, so 
 
 ## 6. Evaluation
 
-- `evals/cases.jsonl` holds a posting snapshot, the mark (yes or no), and slice tags such as remote, seniority and language.
-- The target is 60 cases, split into 40 for development and 20 held out. The prompt is tuned only on the development split. The set starts at 30 and grows.
+- The evaluation set is the ratings given by hand on the page **Rate**: a posting snapshot, a fit from 1 to 5, a case number and a set. It is stored in the database, with a copy in `labels.jsonl` beside it.
+- The target is about 200 ratings. Within each fit value, every third posting goes to the held-out set `test` and the others to `dev`. The prompt is tuned only on `dev`.
 - `evaluate --live` judges every case and writes the public recording `evals/recordings/<prompt-version>.jsonl`, a private full recording under `data/`, and `evals/report.md`. It runs locally.
 - `evaluate --replay` recomputes the metrics from the recording. It runs in CI.
 - Metrics: agreement, precision and recall of yes, a confusion table, per-slice results, cases marked yes that the rules dropped, and tokens, duration and notional cost per case.
@@ -133,8 +133,8 @@ A run judges at most 40 postings by default. A judge failure stores nothing, so 
 
 ## 7. What is public and what is private
 
-- Public: the evaluation cases (real postings with the company name replaced by a neutral ID), the mark on each, and a recording that holds, per case, whether the rules passed it and the judge's yes or no, with the prompt version, tokens, duration and notional cost.
-- Private, kept under `data/`: the profile, the judge's written reasons and matched/missing lists, and the rule reason codes. Any of these can reveal profile details.
+- Public: per evaluation case, the case number, the fit and the set, with no text and no hash of a text, and a recording that holds, per case, whether the rules passed it and the judge's answer, with the prompt version, tokens, duration and notional cost.
+- Private, kept under `data/`: the rated posting snapshots, the profile, the judge's written reasons and matched/missing lists, and the rule reason codes. Any of these can reveal profile details.
 - CI replays the public recording against the marks. It cannot run the rules or the judge on the cases, because both need the profile. The rules are unit-tested against the fictional example profile.
 - A reviewer can check that the score follows from the published answers, and can try live judging with the example profile. They cannot reproduce the original live run.
 - CI cannot tell that the private profile changed. After a profile change the recording is redone by hand, and `evaluate --live` prints a reminder when the profile differs from the one last recorded.

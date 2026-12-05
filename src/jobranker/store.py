@@ -1,9 +1,10 @@
-"""SQLite storage for postings, versions, rule results, decisions, verdicts and the run log."""
+"""SQLite storage for postings, versions, rule results, decisions, verdicts, ratings and runs."""
 
 import hashlib
 import json
 import sqlite3
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -13,7 +14,7 @@ from typing import Self
 
 from jobranker.models import Posting, Remote, Verdict
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _SCHEMA_V1 = """
 CREATE TABLE postings (
@@ -99,8 +100,27 @@ CREATE TABLE judge_failures (
 );
 """
 
+# A rating keeps the text it was given for, because a stored posting changes in place.
+_SCHEMA_V5 = """
+CREATE TABLE labels (
+  case_no INTEGER PRIMARY KEY,
+  posting_id INTEGER NOT NULL UNIQUE REFERENCES postings(id),
+  fit INTEGER NOT NULL CHECK (fit BETWEEN 1 AND 5),
+  first_fit INTEGER NOT NULL CHECK (first_fit BETWEEN 1 AND 5),
+  split TEXT NOT NULL CHECK (split IN ('dev','test')),
+  match_key TEXT NOT NULL,
+  company TEXT NOT NULL,
+  title TEXT NOT NULL,
+  location TEXT NOT NULL,
+  remote TEXT NOT NULL,
+  description TEXT NOT NULL,
+  labelled_at TEXT NOT NULL,
+  replaced_by INTEGER REFERENCES labels(case_no)
+);
+"""
+
 # Step n brings a database from version n - 1 to version n.
-_STEPS = {1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4}
+_STEPS = {1: _SCHEMA_V1, 2: _SCHEMA_V2, 3: _SCHEMA_V3, 4: _SCHEMA_V4, 5: _SCHEMA_V5}
 
 # A result counts only for the posting text, the profile and the rules it was computed for.
 _CURRENT = (
@@ -119,6 +139,11 @@ _UNDECIDED = (
     f"{_GROUP.format('p')} NOT IN (SELECT {_GROUP.format('m')}"
     " FROM decisions d CROSS JOIN postings m ON m.id = d.posting_id)"
 )
+
+# The lowest and the highest rating, and how many ratings of one value fill a round of the
+# split: the last of each round goes to the test set, the others are tuned on.
+FITS = range(1, 6)
+SPLIT_ROUND = 3
 
 
 class StoreError(RuntimeError):
@@ -160,6 +185,37 @@ class StoredPosting:
     duplicate_of: int | None
     first_seen: datetime
     last_seen: datetime
+
+
+@dataclass(frozen=True)
+class Label:
+    """One rating by hand, with the text of the posting as it was when it was first rated."""
+
+    case: int
+    posting_id: int
+    fit: int
+    split: str
+    company: str
+    title: str
+    location: str
+    remote: str
+    description: str
+    labelled_at: datetime
+    # The first rating given. It chose the set, and a changed rating does not change it.
+    first_fit: int
+    # The case that counts for this job, when two rated postings were linked afterwards.
+    replaced_by: int | None = None
+
+
+class TextChangedError(Exception):
+    """The posting is no longer the text that was on the page when it was rated."""
+
+
+def text_digest(company: str, title: str, location: str, remote: str, description: str) -> str:
+    """A fingerprint of the text of a posting that the rating page shows and a rating keeps."""
+    # JSON keeps the fields apart whatever characters they hold.
+    joined = json.dumps([company, title, location, remote, description], ensure_ascii=False)
+    return hashlib.sha256(joined.encode()).hexdigest()
 
 
 def _judge_input(content_hash: str, company: str) -> str:
@@ -305,6 +361,45 @@ class Store:
             self._db.execute(
                 "UPDATE postings SET duplicate_of = ? WHERE id = ?", (original, dependent["id"])
             )
+        self._settle_labels()
+
+    def _settle_labels(self) -> None:
+        """Keep one rating per group after the links changed. The first one given counts.
+
+        Two postings that were rated apart can be linked later. Both ratings stay stored,
+        and the later one is marked as replaced, so one job is never in both sets.
+        """
+        # A rating belongs to the group of its posting, and to every group that holds a
+        # posting with the company and title that were rated, as `label_of` looks it up.
+        rows = self._db.execute(
+            f"SELECT l.case_no, l.replaced_by, {_GROUP.format('p')} AS grp FROM labels l"
+            " JOIN postings p ON p.id = l.posting_id"
+            f" UNION SELECT l.case_no, l.replaced_by, {_GROUP.format('p')} FROM labels l"
+            " JOIN postings p ON p.match_key = l.match_key WHERE l.match_key != ''"
+            " ORDER BY 1"
+        ).fetchall()
+        # A replaced rating still ties its posting to the rating that counts. So the
+        # ratings of one group, replaced or not, must all lead to the same one.
+        counts = {row["case_no"]: row["replaced_by"] or row["case_no"] for row in rows}
+        settled = False
+        while not settled:
+            settled = True
+            first: dict[int, int] = {}
+            for row in rows:
+                mine = counts[row["case_no"]]
+                kept = first.setdefault(row["grp"], mine)
+                if kept != mine:
+                    low, high = min(kept, mine), max(kept, mine)
+                    counts = {case: low if to == high else to for case, to in counts.items()}
+                    first[row["grp"]] = low
+                    settled = False
+        before = {row["case_no"]: row["replaced_by"] for row in rows}
+        for case, to in counts.items():
+            replaced_by = None if to == case else to
+            if replaced_by != before[case]:
+                self._db.execute(
+                    "UPDATE labels SET replaced_by = ? WHERE case_no = ?", (replaced_by, case)
+                )
 
     def _insert(self, posting: Posting, content_hash: str, moment: str) -> Outcome:
         original = self._original(posting.match_key, posting.source)
@@ -653,6 +748,135 @@ class Store:
         waiting = [stored for stored in groups if stored.id not in judged]
         # The sort keeps the order of postings with the same number of failures.
         return sorted(waiting, key=lambda stored: failures.get(stored.id, 0))
+
+    @staticmethod
+    def _label(row: sqlite3.Row) -> Label:
+        return Label(
+            case=row["case_no"],
+            posting_id=row["posting_id"],
+            fit=row["fit"],
+            split=row["split"],
+            company=row["company"],
+            title=row["title"],
+            location=row["location"],
+            remote=row["remote"],
+            description=row["description"],
+            labelled_at=datetime.fromisoformat(row["labelled_at"]),
+            first_fit=row["first_fit"],
+            replaced_by=row["replaced_by"],
+        )
+
+    def label_of(self, posting_id: int) -> Label | None:
+        """The rating that counts for the job of this posting, if it has one.
+
+        A rating covers the group of the rated posting, and every posting with the company
+        and title that were rated. So a copy that lost its link, or the same job posted
+        again under a new number, is not rated a second time.
+        """
+        row = self._db.execute(
+            "SELECT * FROM labels WHERE case_no = ("
+            "  SELECT COALESCE(l.replaced_by, l.case_no) FROM labels l"
+            f"  WHERE l.posting_id IN ({_MEMBERS}) OR (l.match_key != '' AND l.match_key IN"
+            f"    (SELECT k.match_key FROM postings k WHERE k.id IN ({_MEMBERS})))"
+            "  ORDER BY l.case_no LIMIT 1)",
+            {"id": posting_id},
+        ).fetchone()
+        return None if row is None else self._label(row)
+
+    def label(
+        self, posting_id: int, fit: int, now: datetime, seen: str | None = None
+    ) -> Label | None:
+        """Rate the job of this posting. None when the posting does not exist.
+
+        The first rating fixes the case number, the set and the text. A later one changes
+        the rating and its time only, so a job never moves between the two sets. `seen` is
+        the fingerprint of the text the page showed. A first rating is refused with
+        TextChangedError when the posting changed since, so no unread text is stored.
+        """
+        if fit not in FITS:
+            raise ValueError(f"a rating is {FITS.start} to {FITS.stop - 1}")
+        moment = _to_text(now)
+        with self._db:
+            # The write lock is taken before the first read. Two requests for one job then
+            # run one after the other, and the second sees the rating of the first.
+            self._db.execute("BEGIN IMMEDIATE")
+            known = self.label_of(posting_id)
+            if known is not None:
+                kept = text_digest(
+                    known.company, known.title, known.location, known.remote, known.description
+                )
+                # A page that still shows another text than the rated one changes nothing.
+                if seen is not None and seen != kept:
+                    raise TextChangedError
+                self._db.execute(
+                    "UPDATE labels SET fit = ?, labelled_at = ? WHERE case_no = ?",
+                    (fit, moment, known.case),
+                )
+                return self.label_of(posting_id)
+            row = self._db.execute("SELECT * FROM postings WHERE id = ?", (posting_id,)).fetchone()
+            if row is None:
+                return None
+            shown = text_digest(
+                row["company"], row["title"], row["location"], row["remote"], row["description"]
+            )
+            if seen is not None and seen != shown:
+                raise TextChangedError
+            # Split within each first rating, so both sets get the same mix of good and bad
+            # jobs. A changed rating is not counted again, so the mix does not drift.
+            same = self._db.execute("SELECT COUNT(*) FROM labels WHERE first_fit = ?", (fit,))
+            split = "test" if same.fetchone()[0] % SPLIT_ROUND == SPLIT_ROUND - 1 else "dev"
+            self._db.execute(
+                "INSERT INTO labels (posting_id, fit, first_fit, split, match_key, company, title,"
+                " location, remote, description, labelled_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    posting_id,
+                    fit,
+                    fit,
+                    split,
+                    row["match_key"],
+                    row["company"],
+                    row["title"],
+                    row["location"],
+                    row["remote"],
+                    row["description"],
+                    moment,
+                ),
+            )
+        return self.label_of(posting_id)
+
+    @contextmanager
+    def locked(self) -> Iterator[None]:
+        """Hold the write lock of the database, so work on the ratings runs one at a time."""
+        with self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            yield
+
+    def labels(self, *, replaced: bool = False) -> list[Label]:
+        """The ratings that count, in the order the jobs were first rated.
+
+        With `replaced`, also the ratings that a link made later put out of use.
+        """
+        rows = self._db.execute(
+            "SELECT * FROM labels WHERE :all OR replaced_by IS NULL ORDER BY case_no",
+            {"all": replaced},
+        ).fetchall()
+        return [self._label(row) for row in rows]
+
+    def unlabelled_groups(self, profile_hash: str, rules_version: int) -> list[StoredPosting]:
+        """The passing groups, decided or not, whose job has no rating."""
+        rows = self._db.execute(
+            f"SELECT {_GROUP.format('p')}, l.match_key FROM labels l"
+            " JOIN postings p ON p.id = l.posting_id"
+        ).fetchall()
+        rated = {row[0] for row in rows}
+        keys = {row[1] for row in rows if row[1]}
+        return [
+            stored
+            for stored in self._passed(profile_hash, rules_version)
+            if (stored.duplicate_of or stored.id) not in rated
+            and stored.posting.match_key not in keys
+        ]
 
     def run_summaries(self, limit: int) -> list[RunSummary]:
         """The last runs, newest first."""

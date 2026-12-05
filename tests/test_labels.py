@@ -1,0 +1,409 @@
+"""The ratings the owner gives by hand, as the store keeps them. Every posting is made up."""
+
+import json
+import sqlite3
+import threading
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from jobranker.labels import shuffled, write_backup
+from jobranker.models import Posting
+from jobranker.store import Decision, Label, Store, TextChangedError, text_digest
+
+T1 = datetime(2026, 12, 1, 8, 0, tzinfo=UTC)
+T2 = datetime(2026, 12, 2, 8, 0, tzinfo=UTC)
+PROFILE_HASH = "profile-a"
+RULES = 1
+
+
+def posting(number: int, **changes: str) -> Posting:
+    fields = {
+        "source": "greenhouse",
+        "board": "northwindrobotics",
+        "posting_id": str(number),
+        "company": "Northwind Robotics",
+        "title": f"Role {number}",
+        "location": "Lisbon",
+        "url": f"https://example.test/jobs/{number}",
+        "description": f"Build models, part {number}.",
+    }
+    return Posting.model_validate(fields | changes)
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Store:
+    return Store(tmp_path / "ranker.db")
+
+
+def saved(store: Store, item: Posting, *, passed: bool = True) -> int:
+    """Store a posting with a rule result and give back its row number."""
+    store.save(item, T1)
+    stored = store.get(item.source, item.board, item.posting_id)
+    assert stored is not None
+    store.save_rule_results([(stored, [] if passed else ["place"])], PROFILE_HASH, RULES, T1)
+    return stored.id
+
+
+def test_first_rating_stores_the_text_that_was_shown(store: Store) -> None:
+    row = saved(store, posting(1))
+    label = store.label(row, 4, T1)
+    assert label == Label(
+        case=1,
+        posting_id=row,
+        fit=4,
+        split="dev",
+        company="Northwind Robotics",
+        title="Role 1",
+        location="Lisbon",
+        remote="unknown",
+        description="Build models, part 1.",
+        labelled_at=T1,
+        first_fit=4,
+    )
+    assert store.labels() == [label]
+
+
+def test_rating_again_changes_only_the_rating_and_the_time(store: Store) -> None:
+    row = saved(store, posting(1))
+    first = store.label(row, 4, T1)
+    second = store.label(row, 2, T2)
+    assert first is not None and second is not None
+    assert (second.fit, second.labelled_at) == (2, T2)
+    assert (second.case, second.split, second.description) == (1, first.split, first.description)
+    assert store.labels() == [second]
+
+
+def test_a_rating_keeps_its_text_when_the_posting_changes(store: Store) -> None:
+    row = saved(store, posting(1))
+    store.label(row, 4, T1)
+    store.save(posting(1, title="Other Role", description="Something else."), T2)
+    again = store.label(row, 5, T2)
+    assert again is not None
+    assert (again.title, again.description) == ("Role 1", "Build models, part 1.")
+
+
+def test_every_third_job_of_one_rating_goes_to_the_test_set(store: Store) -> None:
+    splits = []
+    for number in range(1, 7):
+        label = store.label(saved(store, posting(number)), 4, T1)
+        assert label is not None
+        splits.append(label.split)
+    assert splits == ["dev", "dev", "test", "dev", "dev", "test"]
+    other = store.label(saved(store, posting(7)), 2, T1)
+    assert other is not None and other.split == "dev"
+
+
+def test_a_changed_rating_never_moves_a_job_to_the_other_set(store: Store) -> None:
+    rows = [saved(store, posting(number)) for number in range(1, 4)]
+    for row in rows:
+        store.label(row, 4, T1)
+    for fit in (1, 2, 3, 5):
+        label = store.label(rows[2], fit, T2)
+        assert label is not None and label.split == "test"
+
+
+def test_changed_ratings_do_not_shift_the_mix_of_the_two_sets(store: Store) -> None:
+    rows = [saved(store, posting(number)) for number in range(1, 7)]
+    for row in rows:
+        store.label(row, 4, T1)
+    # Two of the six move from 4 to 5 afterwards. The rounds count first ratings only.
+    store.label(rows[0], 5, T2)
+    store.label(rows[1], 5, T2)
+    fives = [store.label(saved(store, posting(number)), 5, T2) for number in range(7, 10)]
+    assert [label.split for label in fives if label is not None] == ["dev", "dev", "test"]
+    seventh = store.label(saved(store, posting(10)), 4, T2)
+    assert seventh is not None and seventh.split == "dev"
+
+
+def test_a_first_rating_is_refused_when_the_text_is_not_the_one_seen(store: Store) -> None:
+    row = saved(store, posting(1))
+    with pytest.raises(TextChangedError):
+        store.label(row, 4, T1, seen="not the text of this posting")
+    assert store.labels() == []
+    seen = text_digest("Northwind Robotics", "Role 1", "Lisbon", "unknown", "Build models, part 1.")
+    assert store.label(row, 4, T1, seen=seen) is not None
+    # A rating is changed only from a page that shows the text that was rated.
+    store.save(posting(1, description="Later text."), T2)
+    with pytest.raises(TextChangedError):
+        store.label(row, 2, T2, seen="the fingerprint of some other text")
+    changed = store.label(row, 2, T2, seen=seen)
+    assert changed is not None and changed.fit == 2
+
+
+def test_links_made_one_after_another_never_leave_one_job_in_both_sets(store: Store) -> None:
+    first = saved(store, posting(1))
+    second = saved(store, posting(2, source="lever", board="northwind"))
+    third = saved(store, posting(3, source="ashby", board="northwind"))
+    for row in (first, second, third):
+        store.label(row, 4, T1)
+    assert [label.split for label in store.labels()] == ["dev", "dev", "test"]
+    # The second is linked to the first, loses the link again, and the third is linked to it.
+    store.save(posting(2, source="lever", board="northwind", title="Role 1"), T2)
+    store.save(posting(1, title="Role 9"), T2)
+    store.save(posting(3, source="ashby", board="northwind", title="Role 1"), T2)
+    stored = store.get("ashby", "northwind", "3")
+    assert stored is not None and stored.duplicate_of == second
+    assert [(label.case, label.split) for label in store.labels()] == [(1, "dev")]
+    assert [label.replaced_by for label in store.labels(replaced=True)] == [None, 1, 1]
+    for row in (first, second, third):
+        counted = store.label_of(row)
+        assert counted is not None and counted.case == 1
+
+
+def test_a_job_renamed_to_the_rated_title_of_another_counts_once(store: Store) -> None:
+    first = saved(store, posting(1, title="Data Engineer"))
+    saved_rows = [first, saved(store, posting(2)), saved(store, posting(3, title="Data Analyst"))]
+    for row in saved_rows:
+        store.label(row, 4, T1)
+    assert [label.split for label in store.labels()] == ["dev", "dev", "test"]
+    # The first job gets another title, and then the third gets the title the first had.
+    store.save(posting(1, title="Platform Engineer"), T2)
+    store.save(posting(3, title="Data Engineer"), T2)
+    assert [(label.case, label.split) for label in store.labels()] == [(1, "dev"), (2, "dev")]
+    assert [label.replaced_by for label in store.labels(replaced=True)] == [None, None, 1]
+    counted = store.label_of(saved_rows[2])
+    assert counted is not None and counted.case == 1
+
+
+def test_fingerprint_keeps_the_fields_of_a_posting_apart() -> None:
+    moved = text_digest("Acme\x1fData", "Engineer", "", "unknown", "")
+    assert moved != text_digest("Acme", "Data\x1fEngineer", "", "unknown", "")
+
+
+def test_work_on_the_ratings_waits_for_the_write_lock(tmp_path: Path) -> None:
+    path = tmp_path / "ranker.db"
+    Store(path).close()
+    order: list[str] = []
+
+    def late() -> None:
+        with Store(path) as other, other.locked():
+            order.append("second")
+
+    holder = sqlite3.connect(path)
+    holder.execute("BEGIN IMMEDIATE")
+    thread = threading.Thread(target=late)
+    thread.start()
+    time.sleep(0.3)
+    order.append("first")
+    holder.commit()
+    holder.close()
+    thread.join()
+    assert order == ["first", "second"]
+
+
+def test_two_rated_postings_that_are_linked_later_keep_one_rating(store: Store) -> None:
+    first = saved(store, posting(1))
+    middle = saved(store, posting(2))
+    other = saved(store, posting(3, source="lever", board="northwind"))
+    for row in (first, middle, other):
+        store.label(row, 4, T1)
+    assert [label.split for label in store.labels()] == ["dev", "dev", "test"]
+    # The third posting gets the title of the first, so both are one job from now on.
+    store.save(posting(3, source="lever", board="northwind", title="Role 1"), T2)
+    assert [label.case for label in store.labels()] == [1, 2]
+    every = store.labels(replaced=True)
+    assert [(label.case, label.replaced_by) for label in every] == [(1, None), (2, None), (3, 1)]
+    counted = store.label_of(other)
+    assert counted is not None and (counted.case, counted.split) == (1, "dev")
+    # A new rating through either posting changes the one rating that counts.
+    changed = store.label(other, 1, T2)
+    assert changed is not None and (changed.case, changed.fit) == (1, 1)
+    assert [label.fit for label in store.labels(replaced=True)] == [1, 4, 4]
+    assert store.unlabelled_groups(PROFILE_HASH, RULES) == []
+
+
+def test_a_copy_that_loses_its_link_is_not_offered_again(store: Store) -> None:
+    original = saved(store, posting(1, title="Data Engineer"))
+    copy = saved(store, posting(2, source="lever", board="northwind", title="Data Engineer"))
+    store.label(original, 4, T1)
+    # The original gets another title, so the copy stands alone with the text that was rated.
+    store.save(posting(1, title="Platform Engineer"), T2)
+    stored = store.get("lever", "northwind", "2")
+    assert stored is not None and stored.duplicate_of is None
+    assert store.unlabelled_groups(PROFILE_HASH, RULES) == []
+    again = store.label(copy, 2, T2)
+    assert again is not None and (again.case, again.fit) == (1, 2)
+    assert len(store.labels(replaced=True)) == 1
+
+
+def test_a_rated_job_posted_again_under_a_new_number_is_not_offered(store: Store) -> None:
+    store.label(saved(store, posting(1, title="Data Engineer")), 4, T1)
+    saved(store, posting(2, title="Data Engineer"))
+    assert store.unlabelled_groups(PROFILE_HASH, RULES) == []
+
+
+def test_two_ratings_of_one_job_at_the_same_moment_give_one_rating(tmp_path: Path) -> None:
+    path = tmp_path / "ranker.db"
+    with Store(path) as store:
+        row = saved(store, posting(1))
+    errors: list[BaseException] = []
+
+    def late() -> None:
+        try:
+            with Store(path) as other:
+                other.label(row, 4, T2)
+        except BaseException as error:  # noqa: BLE001
+            errors.append(error)
+
+    # A first request holds the write lock, and the second starts while it is held.
+    holder = sqlite3.connect(path)
+    holder.execute("BEGIN IMMEDIATE")
+    thread = threading.Thread(target=late)
+    thread.start()
+    time.sleep(0.3)
+    holder.execute(
+        "INSERT INTO labels (posting_id, fit, first_fit, split, match_key, company, title,"
+        " location, remote, description, labelled_at)"
+        " VALUES (?, 2, 2, 'dev', '', 'c', 't', 'l', 'unknown', 'd', ?)",
+        (row, T1.isoformat()),
+    )
+    holder.commit()
+    holder.close()
+    thread.join()
+    assert errors == []
+    with Store(path) as store:
+        assert [(label.case, label.fit) for label in store.labels()] == [(1, 4)]
+
+
+def test_a_rating_must_be_one_to_five(store: Store) -> None:
+    row = saved(store, posting(1))
+    for fit in (0, 6, -1):
+        with pytest.raises(ValueError):
+            store.label(row, fit, T1)
+    assert store.labels() == []
+
+
+def test_a_posting_that_is_not_stored_gets_no_rating(store: Store) -> None:
+    assert store.label(99, 3, T1) is None
+    assert store.labels() == []
+
+
+def test_linked_postings_share_one_rating(store: Store) -> None:
+    original = saved(store, posting(1, title="Data Engineer"))
+    copy = saved(store, posting(2, source="lever", board="northwind", title="Data Engineer"))
+    first = store.label(original, 4, T1)
+    assert store.label_of(copy) == first
+    second = store.label(copy, 2, T2)
+    assert second is not None and (second.case, second.posting_id, second.fit) == (1, original, 2)
+    assert len(store.labels()) == 1
+    assert store.unlabelled_groups(PROFILE_HASH, RULES) == []
+
+
+def test_jobs_to_rate_are_the_passing_groups_without_a_rating(store: Store) -> None:
+    applied = saved(store, posting(1))
+    rated = saved(store, posting(2))
+    saved(store, posting(3, location="Oslo"), passed=False)
+    waiting = saved(store, posting(4))
+    store.decide(applied, Decision.APPLIED, T1)
+    store.label(rated, 3, T1)
+    ids = {stored.id for stored in store.unlabelled_groups(PROFILE_HASH, RULES)}
+    # A decided job is offered too. A job the rules dropped and a rated job are not.
+    assert ids == {applied, waiting}
+
+
+def test_the_order_to_rate_does_not_follow_the_age_of_the_jobs(store: Store) -> None:
+    for number in range(1, 13):
+        saved(store, posting(number))
+    groups = store.unlabelled_groups(PROFILE_HASH, RULES)
+    mixed = shuffled(groups)
+    assert sorted(s.id for s in mixed) == sorted(s.id for s in groups)
+    assert [s.id for s in mixed] != [s.id for s in groups]
+    assert [s.id for s in mixed] != sorted(s.id for s in groups)
+    # The same jobs always come in the same order, so a reload shows the same job.
+    assert shuffled(list(reversed(groups))) == mixed
+
+
+def test_backup_holds_every_rating_with_its_text(store: Store, tmp_path: Path) -> None:
+    store.label(saved(store, posting(1)), 4, T1)
+    store.label(saved(store, posting(2)), 1, T2)
+    path = tmp_path / "labels.jsonl"
+    write_backup(store, path, T2)
+    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [(line["case"], line["fit"], line["split"]) for line in lines] == [
+        (1, 4, "dev"),
+        (2, 1, "dev"),
+    ]
+    assert lines[0]["description"] == "Build models, part 1."
+    assert lines[0]["labelled_at"] == T1.isoformat()
+    store.label(1, 5, T2)
+    write_backup(store, path, T2)
+    assert json.loads(path.read_text().splitlines()[0])["fit"] == 5
+    # A changed rating is the same case, so the copy is written over and none is set aside.
+    assert sorted(file.name for file in tmp_path.glob("labels*")) == ["labels.jsonl"]
+
+
+def test_backup_of_a_lost_database_is_kept_and_not_written_over(tmp_path: Path) -> None:
+    path = tmp_path / "labels.jsonl"
+    with Store(tmp_path / "ranker.db") as store:
+        for number in range(1, 4):
+            store.label(saved(store, posting(number)), 4, T1)
+        write_backup(store, path, T1)
+    three = path.read_text()
+    # The database is gone, and a new one holds a single rating with the same case number.
+    with Store(tmp_path / "new.db") as store:
+        store.label(saved(store, posting(9)), 2, T2)
+        write_backup(store, path, T2)
+        write_backup(store, path, T2)
+    assert len(path.read_text().splitlines()) == 1
+    kept = tmp_path / "labels.20261202T080000.jsonl"
+    assert kept.read_text() == three
+    assert sorted(file.name for file in tmp_path.glob("labels*")) == [kept.name, "labels.jsonl"]
+
+
+def test_backup_with_the_same_text_from_another_company_is_kept(tmp_path: Path) -> None:
+    path = tmp_path / "labels.jsonl"
+    with Store(tmp_path / "ranker.db") as store:
+        store.label(saved(store, posting(1)), 4, T1)
+        write_backup(store, path, T1)
+    with Store(tmp_path / "new.db") as store:
+        other = posting(1, company="Bluefjord Labs", board="bluefjordlabs")
+        store.label(saved(store, other), 2, T2)
+        write_backup(store, path, T2)
+    kept = json.loads((tmp_path / "labels.20261202T080000.jsonl").read_text())
+    assert kept["company"] == "Northwind Robotics"
+    assert json.loads(path.read_text())["company"] == "Bluefjord Labs"
+
+
+def test_backup_cut_off_in_the_middle_of_a_character_does_not_stop_the_next(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "labels.jsonl"
+    damaged = b'{"case": 1, "title": "Caf\xc3'
+    path.write_bytes(damaged)
+    with Store(tmp_path / "ranker.db") as store:
+        store.label(saved(store, posting(1)), 4, T1)
+        write_backup(store, path, T1)
+    assert (tmp_path / "labels.20261201T080000.jsonl").read_bytes() == damaged
+    assert json.loads(path.read_text())["case"] == 1
+
+
+def test_backup_that_cannot_be_read_is_kept(tmp_path: Path) -> None:
+    path = tmp_path / "labels.jsonl"
+    path.write_text("not json\n")
+    with Store(tmp_path / "ranker.db") as store:
+        store.label(saved(store, posting(1)), 4, T1)
+        write_backup(store, path, T1)
+    assert (tmp_path / "labels.20261201T080000.jsonl").read_text() == "not json\n"
+
+
+def test_version_4_database_is_upgraded_and_keeps_its_rows(tmp_path: Path) -> None:
+    path = tmp_path / "ranker.db"
+    with Store(path) as store:
+        row = saved(store, posting(1))
+        store.decide(row, Decision.APPLIED, T1)
+    connection = sqlite3.connect(path)
+    connection.execute("DROP TABLE labels")
+    connection.execute("PRAGMA user_version = 4")
+    connection.commit()
+    connection.close()
+    with Store(path) as store:
+        assert store.count() == 1
+        assert [stored.id for stored, _ in store.decided_groups(Decision.APPLIED)] == [row]
+        assert store.labels() == []
+        assert store.label(row, 3, T2) is not None
+    connection = sqlite3.connect(path)
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
+    connection.close()

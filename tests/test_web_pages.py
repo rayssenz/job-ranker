@@ -20,7 +20,7 @@ from jobranker.web.app import create_app
 PORT = 8765
 NOW = datetime(2026, 11, 19, 12, 0, tzinfo=UTC)
 PROFILE = Profile(places=["Lisbon", "Porto"], levels=Levels(accept=["working student", "junior"]))
-PAGES = ["/", "/applied", "/dismissed", "/runs"]
+PAGES = ["/", "/applied", "/dismissed", "/rate", "/runs"]
 
 
 def posting(number: int, **changes: str) -> Posting:

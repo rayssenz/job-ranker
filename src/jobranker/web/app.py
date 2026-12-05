@@ -22,11 +22,21 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from jobranker.collect import utc_now
 from jobranker.judge.prompt import PROMPT_VERSION
+from jobranker.labels import BACKUP_NAME, TARGET, shuffled, write_backup
 from jobranker.models import Verdict
 from jobranker.profile import Profile
 from jobranker.rules import RULES_VERSION
 from jobranker.screening import apply_rules
-from jobranker.store import Decision, RunSummary, Store, StoredPosting
+from jobranker.store import (
+    FITS,
+    Decision,
+    Label,
+    RunSummary,
+    Store,
+    StoredPosting,
+    TextChangedError,
+    text_digest,
+)
 from jobranker.web import view
 
 PAGE_SIZE = 50
@@ -35,8 +45,14 @@ RUNS_SHOWN = 10
 QUERY_LIMIT = 100
 _PACKAGE = "jobranker.web"
 
-REVIEW, APPLIED, DISMISSED, RUNS = "/", "/applied", "/dismissed", "/runs"
-_TAB_LABELS = {REVIEW: "To review", APPLIED: "Applied", DISMISSED: "Not for me", RUNS: "Runs"}
+REVIEW, APPLIED, DISMISSED, RATE, RUNS = "/", "/applied", "/dismissed", "/rate", "/runs"
+_TAB_LABELS = {
+    REVIEW: "To review",
+    APPLIED: "Applied",
+    DISMISSED: "Not for me",
+    RATE: "Rate",
+    RUNS: "Runs",
+}
 _DECISION_OF = {APPLIED: Decision.APPLIED, DISMISSED: Decision.DISMISSED}
 _TAB_PATHS = {"applied": APPLIED, "dismissed": DISMISSED}
 # The longest row number that is accepted. SQLite cannot hold a longer one.
@@ -78,6 +94,30 @@ class Card:
     # "yes", "no", or empty when the posting has no verdict that still counts.
     verdict: str = ""
     reasons: tuple[str, ...] = ()
+
+
+# What each rating means, in the words shown on its button.
+_SCALE = {1: "No fit", 2: "Weak", 3: "Maybe", 4: "Good", 5: "Great"}
+_RATINGS = frozenset(str(fit) for fit in FITS)
+_REMOTE = {"yes": "Remote: yes", "no": "Remote: no", "unknown": "Remote: not stated"}
+
+
+@dataclass(frozen=True)
+class RateJob:
+    """The job on the rating page. It carries nothing the judge said and no decision."""
+
+    id: int
+    title: str
+    company: str
+    location: str
+    description: str
+    link: str | None
+    # The rating it has, or 0 for a job that is rated for the first time.
+    fit: int = 0
+    # The fingerprint of the text shown, sent back with a first rating.
+    seen: str = ""
+    # What the source says about remote work. A rating keeps it, so the page shows it.
+    remote: str = ""
 
 
 @dataclass(frozen=True)
@@ -393,6 +433,94 @@ def create_app(
                 ],
             )
 
+    # Jobs set aside on the rating page. Kept in memory only, so they come back at the next
+    # start, and looking at the page stores nothing.
+    skipped: set[int] = set()
+
+    def next_job(store: Store) -> tuple[RateJob | None, int]:
+        """The next job to rate and how many are left, in an order no verdict can steer."""
+        waiting = shuffled(store.unlabelled_groups(profile.digest, RULES_VERSION))
+        if waiting and all(stored.id in skipped for stored in waiting):
+            skipped.clear()
+        for stored in waiting:
+            if stored.id not in skipped:
+                posting = stored.posting
+                job = RateJob(
+                    id=stored.id,
+                    title=posting.title,
+                    company=posting.company,
+                    location=posting.location,
+                    description=posting.description,
+                    link=view.safe_link(posting.url),
+                    seen=text_digest(
+                        posting.company,
+                        posting.title,
+                        posting.location,
+                        posting.remote.value,
+                        posting.description,
+                    ),
+                    remote=_REMOTE[posting.remote.value],
+                )
+                return job, len(waiting)
+        return None, len(waiting)
+
+    def rated_job(label: Label) -> RateJob:
+        # The text that was rated is shown, not the posting as it is now.
+        return RateJob(
+            id=label.posting_id,
+            title=label.title,
+            company=label.company,
+            location=label.location,
+            description=label.description,
+            link=None,
+            fit=label.fit,
+            seen=text_digest(
+                label.company, label.title, label.location, label.remote, label.description
+            ),
+            remote=_REMOTE[label.remote],
+        )
+
+    @app.get(RATE, response_class=HTMLResponse)
+    def rate(job: str = "", changed: str = "") -> HTMLResponse:
+        with opened() as store:
+            labels = store.labels()
+            row = _row_id(job)
+            known = None if row is None else store.label_of(row)
+            shown, left = next_job(store)
+            if known is not None:
+                shown = rated_job(known)
+            if shown is not None:
+                empty = ""
+            elif not store.count():
+                empty = "No jobs yet. Run `jobrank collect` in the terminal, then reload this page."
+            elif labels:
+                empty = (
+                    "Every job that passed the rules is rated. Run `jobrank collect` in the"
+                    " terminal to look for new jobs, then reload this page."
+                )
+            else:
+                empty = "No job passed the rules, so there is nothing to rate."
+            latest = max(labels, key=lambda label: label.labelled_at, default=None)
+            earlier = [label for label in labels if known is not None and label.case < known.case]
+            return render(
+                "rate.html",
+                store,
+                RATE,
+                count=len(labels),
+                words=f"of about {TARGET} {_noun(TARGET, 'job', 'jobs')} rated",
+                job=shown,
+                editing=known is not None,
+                changed=changed == "1",
+                scale=_SCALE,
+                empty=empty,
+                left=left,
+                latest=None if known is not None else latest,
+                earlier=earlier[-1].posting_id if earlier else None,
+                per_fit=[(fit, sum(label.fit == fit for label in labels)) for fit in FITS],
+                tuning=sum(label.split == "dev" for label in labels),
+                held=sum(label.split == "test" for label in labels),
+            )
+
     def allowed(sent: str) -> bool:
         return secrets.compare_digest(sent.encode(), token.encode())
 
@@ -431,6 +559,44 @@ def create_app(
             if not store.decide(row, Decision(decision), now()):
                 return PlainTextResponse("This job is not stored.", 404)
         return back(tab, entry, q, page, yes)
+
+    @app.post(RATE)
+    def save_rating(
+        posting: str = Form(""),
+        fit: str = Form(""),
+        token: str = Form(""),
+        seen: str = Form(""),
+    ) -> Response:
+        if not allowed(token):
+            return refused()
+        row = _row_id(posting)
+        if row is None or fit not in _RATINGS:
+            return PlainTextResponse("This request names no job and rating from 1 to 5.", 400)
+        with opened() as store:
+            # Only a job the page offers can be rated: one with a rating, or one that waits.
+            waiting = store.unlabelled_groups(profile.digest, RULES_VERSION)
+            if store.label_of(row) is None and all(stored.id != row for stored in waiting):
+                return PlainTextResponse("This job is not offered for rating.", 404)
+            try:
+                store.label(row, int(fit), now(), seen=seen)
+            except TextChangedError:
+                # The posting changed while the page was open. Nothing is stored, and the
+                # page shows the job again with the text as it is now.
+                return RedirectResponse(f"{RATE}?changed=1", status_code=303)
+            # One copy is written at a time, so a slower request cannot put back an older one.
+            with store.locked():
+                write_backup(store, db.parent / BACKUP_NAME, now())
+        return RedirectResponse(RATE, status_code=303)
+
+    @app.post(f"{RATE}/skip")
+    def skip_rating(posting: str = Form(""), token: str = Form("")) -> Response:
+        if not allowed(token):
+            return refused()
+        row = _row_id(posting)
+        if row is None:
+            return unclear()
+        skipped.add(row)
+        return RedirectResponse(RATE, status_code=303)
 
     @app.post("/undo")
     def undo(posting: str = Form(""), token: str = Form(""), tab: str = Form("")) -> Response:
