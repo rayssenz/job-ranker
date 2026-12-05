@@ -64,10 +64,25 @@ def test_page_shows_one_job_with_its_full_text(db: Path) -> None:
     html = site(db).get("/rate").text
     assert shown(html) == (row_id(db, 1), "Role 1")
     assert "Northwind Robotics" in html and "Lisbon" in html
-    assert LONG.strip() in unescape(html)
+    # The text is shown in paragraphs, and every word of it is there.
+    words = " ".join(unescape(re.sub(r"<[^>]+>", " ", html)).split())
+    assert LONG.strip() in words
     for fit in "12345":
         assert f'name="fit" value="{fit}"' in html
     assert "<title>0 of about 200 jobs rated | Job Ranker</title>" in html
+
+
+def test_page_sets_the_sections_of_the_text_apart(db: Path) -> None:
+    text = (
+        "ABOUT US\nWe build tools for warehouses and ship them every week to forty sites.\n"
+        "Your tasks:\nBuild <b>data</b> pipelines in Python and SQL for the planning team."
+    )
+    add(db, posting(1, description=text))
+    html = site(db).get("/rate").text
+    assert "<h3>ABOUT US</h3>" in html and "<h3>Your tasks:</h3>" in html
+    assert "<p>We build tools for warehouses" in html
+    # Text of a posting is never markup of the page.
+    assert "<b>data</b>" not in html and "&lt;b&gt;data&lt;/b&gt;" in html
 
 
 def test_page_hides_what_the_judge_said(db: Path) -> None:

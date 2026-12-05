@@ -40,7 +40,11 @@
     <a class="button quiet" href="{{ job.link }}" target="_blank" rel="noopener noreferrer">Open posting</a>
     {% endif %}
   </div>
-  <div class="rate-text">{{ job.description }}</div>
+  <div class="rate-text">
+    {% for kind, line in blocks -%}
+    {% if kind == "head" %}<h3>{{ line }}</h3>{% else %}<p>{{ line }}</p>{% endif %}
+    {% endfor %}
+  </div>
 </section>
 {% endif %}
 {% if latest %}

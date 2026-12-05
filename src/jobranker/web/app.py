@@ -509,6 +509,7 @@ def create_app(
                 count=len(labels),
                 words=f"of about {TARGET} {_noun(TARGET, 'job', 'jobs')} rated",
                 job=shown,
+                blocks=[] if shown is None else view.outline(shown.description),
                 editing=known is not None,
                 changed=changed == "1",
                 scale=_SCALE,

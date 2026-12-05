@@ -871,10 +871,30 @@ main {
 
 .rate-text {
   margin-top: 24px;
-  padding-top: 16px;
+  padding-top: 20px;
   border-top: 2px dashed var(--ink);
-  white-space: pre-line;
   overflow-wrap: anywhere;
+}
+
+/* Each block of the text stands apart, and a section title is easy to find when scanning. */
+.rate-text p {
+  max-width: 68ch;
+  margin: 0 0 12px;
+  line-height: 1.6;
+}
+
+.rate-text h3 {
+  margin: 30px 0 12px;
+  padding: 2px 0 2px 12px;
+  border-left: 8px solid var(--brand);
+  color: var(--brand);
+  font-family: var(--display);
+  font-size: 21px;
+  line-height: 1.25;
+}
+
+.rate-text h3:first-child {
+  margin-top: 0;
 }
 
 .saved {
