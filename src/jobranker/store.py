@@ -861,6 +861,86 @@ class Store:
         ).fetchall()
         return [self._label(row) for row in rows]
 
+    def set_conflicts(self) -> list[tuple[int, int]]:
+        """Pairs of cases that count, are one job, and are in different sets.
+
+        One job means: the same company and title when rated, the same text, or postings
+        that are linked now. An empty list is what the evaluation relies on.
+        """
+        rows = self._db.execute(
+            "SELECT a.case_no, b.case_no FROM labels a"
+            " JOIN labels b ON a.case_no < b.case_no AND a.split != b.split"
+            " JOIN postings pa ON pa.id = a.posting_id JOIN postings pb ON pb.id = b.posting_id"
+            " WHERE a.replaced_by IS NULL AND b.replaced_by IS NULL AND ("
+            "  (a.match_key != '' AND a.match_key = b.match_key)"
+            "  OR (a.company = b.company AND a.title = b.title AND a.description = b.description)"
+            f"  OR {_GROUP.format('pa')} = {_GROUP.format('pb')}"
+            ") ORDER BY 1, 2"
+        ).fetchall()
+        return [(row[0], row[1]) for row in rows]
+
+    def restore_labels(self, labels: Sequence[Label]) -> list[int]:
+        """Put ratings from a copy back into a database that holds none.
+
+        A rating belongs to a stored posting, so it is put back only when a posting with
+        exactly the rated text is stored. Gives back the case numbers that were left out.
+        Case numbers, sets and times are kept as they are in the copy.
+        """
+        missing: list[int] = []
+        restored: set[int] = set()
+        taken: set[int] = set()
+        with self.locked():
+            if self._db.execute("SELECT 1 FROM labels LIMIT 1").fetchone() is not None:
+                raise StoreError("The database already holds ratings. Nothing was restored.")
+            for label in sorted(labels, key=lambda label: label.case):
+                # The row the rating had comes first, then any other with the same text.
+                rows = self._db.execute(
+                    "SELECT id, match_key FROM postings WHERE company = ? AND title = ?"
+                    " AND location = ? AND remote = ? AND description = ?"
+                    " ORDER BY id = ? DESC, id",
+                    (
+                        label.company,
+                        label.title,
+                        label.location,
+                        label.remote,
+                        label.description,
+                        label.posting_id,
+                    ),
+                ).fetchall()
+                row = next((row for row in rows if row["id"] not in taken), None)
+                if row is None:
+                    missing.append(label.case)
+                    continue
+                try:
+                    self._db.execute(
+                        "INSERT INTO labels (case_no, posting_id, fit, first_fit, split,"
+                        " match_key, company, title, location, remote, description,"
+                        " labelled_at, replaced_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            label.case,
+                            row["id"],
+                            label.fit,
+                            label.first_fit,
+                            label.split,
+                            row["match_key"],
+                            label.company,
+                            label.title,
+                            label.location,
+                            label.remote,
+                            label.description,
+                            _to_text(label.labelled_at),
+                            label.replaced_by if label.replaced_by in restored else None,
+                        ),
+                    )
+                except sqlite3.IntegrityError:
+                    raise StoreError(
+                        f"Case {label.case} in the copy is not a rating this program wrote."
+                        " Nothing was restored."
+                    ) from None
+                taken.add(row["id"])
+                restored.add(label.case)
+        return missing
+
     def unlabelled_groups(self, profile_hash: str, rules_version: int) -> list[StoredPosting]:
         """The passing groups, decided or not, that have no rating on any member."""
         rated = {

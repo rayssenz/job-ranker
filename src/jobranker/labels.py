@@ -8,7 +8,7 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
-from jobranker.store import Store, StoredPosting
+from jobranker.store import FITS, Label, Store, StoredPosting
 
 # About this many ratings make the set that the ranking is measured against.
 TARGET = 200
@@ -25,16 +25,50 @@ def shuffled(groups: Sequence[StoredPosting]) -> list[StoredPosting]:
     return sorted(groups, key=lambda stored: hashlib.sha256(str(stored.id).encode()).digest())
 
 
-def _cases(text: str) -> set[tuple[int, str, str, str]] | None:
-    """What identifies each rating in a copy: number, company, title and text.
+_TEXT_FIELDS = ("split", "company", "title", "location", "remote", "description")
+_NUMBER_FIELDS = ("case", "posting_id", "fit", "first_fit")
+
+
+def read_backup(path: Path) -> list[Label]:
+    """The ratings in a copy written by `write_backup`. ValueError names the first bad line."""
+    labels = []
+    # Only the line feed ends a rating. A posting text can hold other line separators.
+    lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
+    for number, line in enumerate(lines, start=1):
+        if not line.strip():
+            continue
+        try:
+            fields = json.loads(line)
+            texts = {name: fields[name] for name in _TEXT_FIELDS}
+            numbers = {name: fields[name] for name in _NUMBER_FIELDS}
+            replaced_by = fields.get("replaced_by")
+            moment = datetime.fromisoformat(fields["labelled_at"])
+            if (
+                not all(isinstance(value, str) for value in texts.values())
+                or not all(type(value) is int for value in numbers.values())
+                or not (replaced_by is None or type(replaced_by) is int)
+                or moment.tzinfo is None
+                or numbers["fit"] not in FITS
+                or numbers["first_fit"] not in FITS
+                or numbers["case"] < 1
+                or texts["split"] not in ("dev", "test")
+            ):
+                raise TypeError
+        except (ValueError, KeyError, TypeError):
+            raise ValueError(f"{path}: line {number} is not a rating.") from None
+        labels.append(Label(labelled_at=moment, replaced_by=replaced_by, **texts, **numbers))
+    return labels
+
+
+def _cases(text: str) -> set[tuple[object, ...]] | None:
+    """What identifies each rating in a copy: its number and everything that was rated.
 
     None when the copy cannot be read.
     """
+    names = ("case", "company", "title", "location", "remote", "description")
     try:
-        lines = [json.loads(line) for line in text.splitlines() if line.strip()]
-        return {
-            (line["case"], line["company"], line["title"], line["description"]) for line in lines
-        }
+        lines = [json.loads(line) for line in text.split("\n") if line.strip()]
+        return {tuple(line[name] for name in names) for line in lines}
     except (ValueError, KeyError, TypeError):
         return None
 

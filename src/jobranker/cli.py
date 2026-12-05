@@ -22,12 +22,13 @@ from jobranker.config import ConfigError, load_companies, load_searches, read_to
 from jobranker.display import RunDisplay, summary
 from jobranker.judge.base import Judge, JudgeFailure, JudgeUnavailable
 from jobranker.judge.claude_code import DEFAULT_MODEL, ClaudeCodeJudge, check_ready
+from jobranker.labels import TARGET, read_backup
 from jobranker.models import Verdict
 from jobranker.profile import EXAMPLE, Profile, ProfileError, load_profile
 from jobranker.rules import RULES_VERSION, Reason
 from jobranker.screening import apply_rules
 from jobranker.sources import linkedin
-from jobranker.store import Store, StoredPosting, StoreError
+from jobranker.store import FITS, Store, StoredPosting, StoreError
 from jobranker.web.app import create_app
 
 FEED_TIMEOUT_SECONDS = 20.0
@@ -207,6 +208,71 @@ def list_command(
         posting = stored.posting
         typer.echo(f"{posting.company} | {posting.title} | {posting.location}")
         typer.echo(f"  {posting.url}")
+
+
+def _open_store(db: Path) -> Store:
+    """Open the store, or stop with a short message."""
+    try:
+        # Opening a missing file would create it, which hides a mistyped path.
+        if not db.is_file():
+            raise StoreError(f"{db}: not found. Run `jobrank collect` first.")
+        return Store(db)
+    except StoreError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from None
+
+
+@app.command("labels")
+def labels_command(db: DatabaseOption = Path("data/ranker.db")) -> None:
+    """Count the ratings given by hand and check that no job is in both sets."""
+    # Both are read under the lock, so a rating given at this moment cannot fall between them.
+    with _open_store(db) as store, store.locked():
+        every = store.labels(replaced=True)
+        conflicts = store.set_conflicts()
+    labels = [label for label in every if label.replaced_by is None]
+    replaced = len(every) - len(labels)
+    typer.echo(f"{len(labels)} of about {TARGET} jobs rated")
+    for fit in FITS:
+        sets = [label.split for label in labels if label.fit == fit]
+        tune, test = sets.count("dev"), sets.count("test")
+        typer.echo(f"rating {fit}: {len(sets)} (tune {tune}, test {test})")
+    held = sum(label.split == "test" for label in labels)
+    typer.echo(f"tune {len(labels) - held}, test {held}")
+    typer.echo(f"replaced by a link: {replaced}")
+    for first, second in conflicts:
+        typer.echo(f"Case {first} and case {second} are one job in both sets.")
+    if conflicts:
+        raise typer.Exit(1)
+    typer.echo("No job is in both sets.")
+
+
+@app.command("labels-restore")
+def labels_restore_command(
+    copy: Annotated[Path, typer.Argument(help="The copy of the ratings, labels.jsonl.")],
+    db: DatabaseOption = Path("data/ranker.db"),
+) -> None:
+    """Put the ratings from a copy back into a database that holds none."""
+    try:
+        if not copy.is_file():
+            raise ValueError(f"{copy}: not found.")
+        labels = read_backup(copy)
+        with _open_store(db) as store:
+            missing = store.restore_labels(labels)
+    except (ValueError, StoreError) as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"restored {len(labels) - len(missing)} of {len(labels)} ratings")
+    if missing:
+        cases = ", ".join(str(case) for case in missing)
+        typer.echo(
+            "Not restored, because no stored posting has the rated text: "
+            f"{_noun_cases(len(missing))} {cases}. They stay in the copy."
+        )
+        raise typer.Exit(1)
+
+
+def _noun_cases(number: int) -> str:
+    return "case" if number == 1 else "cases"
 
 
 DEFAULT_JUDGE_LIMIT = 40

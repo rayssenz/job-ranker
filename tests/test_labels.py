@@ -1,17 +1,19 @@
 """The ratings the owner gives by hand, as the store keeps them. Every posting is made up."""
 
 import json
+import re
 import sqlite3
 import threading
 import time
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from jobranker.labels import shuffled, write_backup
+from jobranker.labels import read_backup, shuffled, write_backup
 from jobranker.models import Posting
-from jobranker.store import Decision, Label, Store, TextChangedError, text_digest
+from jobranker.store import Decision, Label, Store, StoreError, TextChangedError, text_digest
 
 T1 = datetime(2026, 12, 1, 8, 0, tzinfo=UTC)
 T2 = datetime(2026, 12, 2, 8, 0, tzinfo=UTC)
@@ -402,6 +404,161 @@ def test_backup_cut_off_in_the_middle_of_a_character_does_not_stop_the_next(
         write_backup(store, path, T1)
     assert (tmp_path / "labels.20261201T080000.jsonl").read_bytes() == damaged
     assert json.loads(path.read_text())["case"] == 1
+
+
+def test_no_job_is_in_both_sets_and_a_forced_one_is_found(tmp_path: Path) -> None:
+    path = tmp_path / "ranker.db"
+    with Store(path) as store:
+        fill_two(store)
+        store.label(saved(store, posting(1, title="Data Engineer")), 4, T1)
+        store.label(saved(store, posting(2, title="Data Engineer", location="Porto")), 2, T1)
+        store.label(saved(store, posting(3)), 4, T1)
+        assert store.set_conflicts() == []
+    # The set of one rating is changed behind the back of the program.
+    connection = sqlite3.connect(path)
+    connection.execute("UPDATE labels SET split = 'dev' WHERE case_no = 4")
+    connection.commit()
+    connection.close()
+    with Store(path) as store:
+        assert store.set_conflicts() == [(3, 4)]
+
+
+def test_the_same_text_in_both_sets_is_found_without_a_shared_title_key(store: Store) -> None:
+    # A title without a word gives no key, so the second does not follow the first.
+    first = saved(store, posting(1, title="???", description="Same text."))
+    store.label(first, 4, T1)
+    store.label(saved(store, posting(2)), 4, T1)
+    other = posting(3, title="???", description="Same text.", location="Porto")
+    store.label(saved(store, other), 4, T1)
+    assert [label.split for label in store.labels()] == ["dev", "dev", "test"]
+    assert store.set_conflicts() == [(1, 3)]
+
+
+def test_linked_postings_in_both_sets_are_found(tmp_path: Path) -> None:
+    path = tmp_path / "ranker.db"
+    with Store(path) as store:
+        store.label(saved(store, posting(1)), 4, T1)
+        store.label(saved(store, posting(2)), 4, T1)
+        store.label(saved(store, posting(3, source="lever", board="northwind")), 4, T1)
+        store.save(posting(3, source="lever", board="northwind", title="Role 1"), T2)
+        # The link put the later rating out of use, so nothing is in both sets.
+        assert store.set_conflicts() == []
+    connection = sqlite3.connect(path)
+    connection.execute("UPDATE labels SET replaced_by = NULL")
+    connection.commit()
+    connection.close()
+    with Store(path) as store:
+        assert store.set_conflicts() == [(1, 3)]
+
+
+def test_a_copy_keeps_a_text_with_an_unusual_line_separator_whole(tmp_path: Path) -> None:
+    copy = tmp_path / "labels.jsonl"
+    text = "First part. Second part. Third part.\x85Fourth part."
+    with Store(tmp_path / "ranker.db") as store:
+        store.label(saved(store, posting(1, description=text)), 4, T1)
+        write_backup(store, copy, T1)
+        # The copy is read back as the same rating, so it is written over and not set aside.
+        write_backup(store, copy, T2)
+        assert read_backup(copy) == store.labels()
+    assert sorted(file.name for file in tmp_path.glob("labels*")) == ["labels.jsonl"]
+
+
+def test_backup_with_a_rating_for_another_place_is_kept(tmp_path: Path) -> None:
+    path = tmp_path / "labels.jsonl"
+    with Store(tmp_path / "ranker.db") as store:
+        store.label(saved(store, posting(1)), 4, T1)
+        write_backup(store, path, T1)
+    with Store(tmp_path / "new.db") as store:
+        store.label(saved(store, posting(1, location="Porto")), 2, T2)
+        write_backup(store, path, T2)
+    kept = json.loads((tmp_path / "labels.20261202T080000.jsonl").read_text())
+    assert (kept["location"], kept["fit"]) == ("Lisbon", 4)
+
+
+def test_restore_stops_at_an_impossible_rating_that_has_no_posting(tmp_path: Path) -> None:
+    copy = tmp_path / "labels.jsonl"
+    with Store(tmp_path / "ranker.db") as store:
+        store.label(saved(store, posting(1)), 4, T1)
+        store.label(saved(store, posting(2)), 4, T1)
+        write_backup(store, copy, T1)
+    first, second = copy.read_text().splitlines()
+    for wrong in ('"fit": 9', '"first_fit": 0', '"split": "both"', '"case": 0'):
+        name = wrong.split(":")[0]
+        changed = re.sub(name + r": [^,}]+", wrong, second)
+        assert changed != second
+        copy.write_text(f"{first}\n{changed}\n")
+        with pytest.raises(ValueError, match="line 2 is not a rating"):
+            read_backup(copy)
+
+
+def test_ratings_are_restored_from_the_copy_into_a_new_database(tmp_path: Path) -> None:
+    copy = tmp_path / "labels.jsonl"
+    with Store(tmp_path / "ranker.db") as store:
+        rows = [saved(store, posting(number)) for number in (1, 2, 3)]
+        linked = saved(store, posting(4, source="lever", board="northwind"))
+        for row, fit in zip([*rows, linked], (4, 4, 4, 2), strict=True):
+            store.label(row, fit, T1)
+        store.label(rows[0], 5, T2)
+        # The fourth posting is linked to the first afterwards, so its rating is replaced.
+        store.save(posting(4, source="lever", board="northwind", title="Role 1"), T2)
+        write_backup(store, copy, T2)
+        before = store.labels(replaced=True)
+    assert [label.replaced_by for label in before] == [None, None, None, 1]
+    # The new database holds the same postings under other row numbers. Posting 4 has the
+    # title it has now, so no posting has the text its rating was given for.
+    with Store(tmp_path / "new.db") as store:
+        saved(store, posting(4, source="lever", board="northwind", title="Role 1"))
+        for number in (3, 2, 1):
+            saved(store, posting(number))
+        assert store.restore_labels(read_backup(copy)) == [4]
+        after = store.labels(replaced=True)
+        row_of = {label.case: store.label_of(label.posting_id) for label in after}
+    assert [(label.case, label.fit, label.first_fit, label.split) for label in after] == [
+        (1, 5, 4, "dev"),
+        (2, 4, 4, "dev"),
+        (3, 4, 4, "test"),
+    ]
+    assert [(label.title, label.labelled_at) for label in after] == [
+        (label.title, label.labelled_at) for label in before[:3]
+    ]
+    assert all(found is not None and found.case == case for case, found in row_of.items())
+
+
+def test_restore_refuses_a_database_that_holds_ratings(tmp_path: Path) -> None:
+    copy = tmp_path / "labels.jsonl"
+    with Store(tmp_path / "ranker.db") as store:
+        store.label(saved(store, posting(1)), 4, T1)
+        write_backup(store, copy, T1)
+        with pytest.raises(StoreError, match="already holds ratings"):
+            store.restore_labels(read_backup(copy))
+        assert len(store.labels()) == 1
+
+
+def test_restore_writes_nothing_when_the_copy_holds_an_impossible_rating(tmp_path: Path) -> None:
+    copy = tmp_path / "labels.jsonl"
+    with Store(tmp_path / "ranker.db") as store:
+        store.label(saved(store, posting(1)), 4, T1)
+        store.label(saved(store, posting(2)), 4, T1)
+        write_backup(store, copy, T1)
+    # The copy is read first, which refuses such a line. The database refuses it as well.
+    first, second = read_backup(copy)
+    with Store(tmp_path / "new.db") as store:
+        saved(store, posting(1))
+        saved(store, posting(2))
+        with pytest.raises(StoreError, match="Case 2"):
+            store.restore_labels([first, replace(second, fit=9)])
+        assert store.labels() == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["not json", "{}", '{"case": "1"}', "[1, 2]"],
+)
+def test_a_copy_with_a_line_that_is_no_rating_is_not_read(tmp_path: Path, line: str) -> None:
+    copy = tmp_path / "labels.jsonl"
+    copy.write_text(f"{line}\n")
+    with pytest.raises(ValueError, match="line 1 is not a rating"):
+        read_backup(copy)
 
 
 def test_backup_that_cannot_be_read_is_kept(tmp_path: Path) -> None:
