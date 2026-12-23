@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block scripts %}<script src="/static/prepare.js" defer></script>{% endblock %}
+{% block main %}
+{# A browser drops the first line break inside a textarea, so each one starts with its own. #}
+<section class="rate prepare">
+  <h2 class="rate-title">{{ job.posting.title }}</h2>
+  <p class="meta"><span>{{ job.posting.company }}</span>{% if job.posting.location %}<span>{{ job.posting.location }}</span>{% endif %}</p>
+  {% if link %}
+  <div class="rate-more">
+    <a class="button quiet" href="{{ link }}" target="_blank" rel="noopener noreferrer">Open original posting</a>
+  </div>
+  {% endif %}
+  <label class="rate-ask" for="brief">Brief: exactly this text is copied</label>
+  <textarea id="brief" rows="16" readonly>
+{{ brief }}</textarea>
+  <div class="rate-more">
+    <button class="button quiet" type="button" id="copy">Copy brief</button>
+    <p class="note" id="copied" role="status"></p>
+  </div>
+  <form method="post" action="/prepare">
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="posting" value="{{ job.id }}">
+    <label class="rate-ask" for="draft">Your draft</label>
+    <textarea id="draft" name="draft" rows="16" required autocomplete="off">
+{{ draft }}</textarea>
+    <div class="rate-more">
+      <button class="button quiet" type="submit">Save draft</button>
+      {% if refused %}<p class="note" role="alert">Not saved. This page was opened before the dashboard was started again. Your text is still here, press Save draft again.{% if saved %} That replaces the draft from {{ saved }}.{% endif %}</p>
+      {% elif saved %}<p class="note">Draft saved {{ saved }}</p>{% endif %}
+    </div>
+  </form>
+  <p>Saving a draft does not mark the job as applied. After you sent the application yourself, press Applied on its card.</p>
+</section>
+{% endblock %}

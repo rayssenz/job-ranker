@@ -920,6 +920,33 @@ main {
   font-weight: 500;
 }
 
+/* The page that prepares an application: the brief to copy and the draft to save. */
+.prepare label {
+  display: block;
+}
+
+.prepare textarea {
+  display: block;
+  width: 100%;
+  padding: 12px 14px;
+  border: var(--line);
+  border-radius: 14px;
+  color: var(--ink);
+  background: var(--card);
+  font: inherit;
+  resize: vertical;
+}
+
+.prepare textarea[readonly] {
+  background: var(--base);
+}
+
+.prepare .note {
+  align-self: center;
+  margin: 0;
+  font-weight: 700;
+}
+
 /* A person who asked for less motion gets none, and loses nothing else. */
 @media (prefers-reduced-motion: reduce) {
   *,
