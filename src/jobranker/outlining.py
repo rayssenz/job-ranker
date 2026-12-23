@@ -65,11 +65,13 @@ def build(lines: Sequence[str]) -> str:
 
 
 def read_titles(answer: object, count: int) -> tuple[int, ...]:
-    """The named line numbers that exist, in order and once each. Else a failure."""
+    """The named line numbers that were sent, in order and once each. Else a failure."""
     named = answer.get("titles") if isinstance(answer, dict) else None
     if not isinstance(named, list) or not all(type(number) is int for number in named):
         raise JudgeFailure("bad answer")
-    return tuple(sorted({number for number in named if 0 <= number < count}))
+    # A line past the cut was not shown to the model, so a number for it is no answer.
+    sent = min(count, MAX_LINES)
+    return tuple(sorted({number for number in named if 0 <= number < sent}))
 
 
 class ClaudeCodeOutliner:

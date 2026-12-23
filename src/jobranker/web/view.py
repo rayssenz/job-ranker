@@ -46,6 +46,7 @@ _NAMES = (
     "PowerBI", "SharePoint", "YouTube", "WordPress", "PostgreSQL", "MySQL", "NoSQL", "GraphQL",
     "HubSpot", "BigQuery", "CloudFormation", "DynamoDB", "MongoDB", "PySpark", "NumPy",
     "SciPy", "OpenShift", "SageMaker", "WhatsApp", "PayPal", "JetBrains", "IntelliJ",
+    "iPhone", "iPad", "iPadOS", "iCloud", "iMac", "eBay", "eCommerce", "eLearning",
 )  # fmt: skip
 _INNER_CAPITALS = tuple(
     (name, tuple(offset for offset, char in enumerate(name) if offset and char.isupper()))
@@ -109,11 +110,20 @@ def _paragraphs(line: str) -> list[str]:
 def _inside_a_name(text: str, index: int) -> bool:
     """Whether the capital at `index` is the inner capital of a known name."""
     return any(
-        text.startswith(name, index - offset)
+        text.startswith(name, index - offset) and _starts_a_word(text, index - offset)
         for name, offsets in _INNER_CAPITALS
         for offset in offsets
         if index >= offset
     )
+
+
+def _starts_a_word(text: str, start: int) -> bool:
+    """Whether a name found at `start` is a word of its own, when it begins with a small letter.
+
+    "iPhone" is also found in "wikiPhone", where a line that ends with "wiki" met a line
+    that begins with "Phone". A name with a capital at its start has its own break before it.
+    """
+    return text[start].isupper() or start == 0 or not text[start - 1].isalpha()
 
 
 def _unglued(text: str) -> str:

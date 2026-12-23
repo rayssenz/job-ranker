@@ -9,7 +9,7 @@ from test_cli import JUDGE_PROFILE, rules_setup
 from test_web_pages import NOW, add, posting, site
 from typer.testing import CliRunner
 
-from jobranker import cli, outlining
+from jobranker import cli, judging, outlining
 from jobranker.cli import app
 from jobranker.judge.base import JudgeFailure, JudgeUnavailable, LimitReached
 from jobranker.outlining import Titles, build, read_titles
@@ -60,6 +60,9 @@ def test_prompt_holds_numbered_line_starts_and_nothing_else() -> None:
 def test_answer_gives_the_line_numbers_that_exist_once_and_in_order() -> None:
     assert read_titles({"titles": [5, 2, 2, 99, -1, 0]}, 8) == (0, 2, 5)
     assert read_titles({"titles": []}, 8) == ()
+    # Only the first lines of a long text are sent. A number past them names no sent line.
+    last = outlining.MAX_LINES - 1
+    assert read_titles({"titles": [last, last + 1, 300]}, 400) == (last,)
 
 
 @pytest.mark.parametrize(
@@ -170,7 +173,7 @@ def test_outline_stores_titles_for_the_next_jobs_and_prints_what_it_used(
 ) -> None:
     fake = FakeOutliner()
     database, profile = setup(tmp_path, monkeypatch, fake)
-    assert outline(database, profile, "--dry-run") == (0, ["2 postings wait for titles"])
+    assert outline(database, profile, "--dry-run") == (0, ["2 texts wait for titles"])
     assert fake.sent == [] and stored_outlines(database) == []
     code, lines = outline(database, profile, "--limit", "1", "--model", "model-b")
     assert code == 0
@@ -214,6 +217,34 @@ def test_outline_stops_at_the_plan_limit_and_after_three_failures(
     code, lines = outline(database, profile)
     assert code == 0
     assert lines[:3] == ["failed: timeout", "1: 1 titles", "done 1, failed 1, waiting 1"]
+
+
+def test_outline_stops_at_a_spend_limit_and_says_that_calls_may_be_billed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeOutliner([LimitReached(spend=True)])
+    database, profile = setup(tmp_path, monkeypatch, fake)
+    code, lines = outline(database, profile)
+    assert code == 1 and lines[0] == "done 0, failed 0, waiting 2"
+    assert lines[-1] == cli.STOP_MESSAGES[judging.SPEND_LIMIT]
+    assert "calls may have been billed" in lines[-1]
+    # The run stopped at the first call and stored nothing.
+    assert len(fake.sent) == 1 and stored_outlines(database) == []
+
+
+def test_outline_sends_a_text_that_two_jobs_share_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeOutliner()
+    database, profile = setup(tmp_path, monkeypatch, fake)
+    with Store(database) as store:
+        other = store.get("greenhouse", "northwindrobotics", "4")
+        assert other is not None
+        store.save(other.posting.model_copy(update={"description": TEXT}), NOW)
+    assert outline(database, profile, "--dry-run") == (0, ["1 text waits for titles"])
+    code, lines = outline(database, profile)
+    assert code == 0 and lines[1] == "done 1, failed 0, waiting 0"
+    assert len(fake.sent) == 1 and len(stored_outlines(database)) == 1
 
 
 def test_outline_does_not_start_when_claude_code_is_not_ready(

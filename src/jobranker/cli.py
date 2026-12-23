@@ -308,10 +308,10 @@ def outline_command(
     profile: ProfileOption = Path("profile.yaml"),
     db: DatabaseOption = Path("data/ranker.db"),
     limit: Annotated[
-        int, typer.Option(min=1, help="Most postings to send in this run.")
+        int, typer.Option(min=1, help="Most texts to send in this run.")
     ] = DEFAULT_OUTLINE_LIMIT,
     dry_run: Annotated[
-        bool, typer.Option("--dry-run", help="Print how many postings wait, and send nothing.")
+        bool, typer.Option("--dry-run", help="Print how many texts wait, and send nothing.")
     ] = False,
     model: Annotated[str, typer.Option(help="The model that names the titles.")] = DEFAULT_MODEL,
 ) -> None:
@@ -324,14 +324,16 @@ def outline_command(
     with store:
         apply_rules(store, loaded, utc_now())
         # The order of the rating page, so the next postings to rate come first.
-        waiting = [
-            stored
-            for stored in shuffled(store.unlabelled_groups(loaded.digest, RULES_VERSION))
-            if view.text_lines(stored.posting.description)
-            and store.outline_of(view.outline_key(stored.posting.description)) is None
-        ]
+        # Two postings with the same text share their titles, so the text is sent once.
+        texts: dict[str, str] = {}
+        for stored in shuffled(store.unlabelled_groups(loaded.digest, RULES_VERSION)):
+            text = stored.posting.description
+            key = view.outline_key(text)
+            if key not in texts and view.text_lines(text) and store.outline_of(key) is None:
+                texts[key] = text
+        waiting = list(texts.items())
         if dry_run:
-            noun = "posting waits" if len(waiting) == 1 else "postings wait"
+            noun = "text waits" if len(waiting) == 1 else "texts wait"
             typer.echo(f"{len(waiting)} {noun} for titles")
             return
         try:
@@ -343,8 +345,7 @@ def outline_command(
         tokens_in = tokens_out = milliseconds = 0
         cost = 0.0
         stopped = None
-        for stored in waiting[:limit]:
-            text = stored.posting.description
+        for key, text in waiting[:limit]:
             try:
                 named = outliner.titles(view.text_lines(text))
             except LimitReached as reached:
@@ -365,7 +366,7 @@ def outline_command(
             milliseconds += named.duration_ms
             cost += named.cost_usd
             store.save_outline(
-                view.outline_key(text),
+                key,
                 named.lines,
                 model=named.model,
                 prompt_version=outlining.PROMPT_VERSION,

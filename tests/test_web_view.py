@@ -299,3 +299,24 @@ def test_source_names_for_the_person() -> None:
         "ashby": "company page",
         "linkedin": "LinkedIn",
     }
+
+
+def test_a_name_that_starts_small_is_not_cut_in_two() -> None:
+    text = (
+        "We build apps for the iPhone and the iPad, and sell on eBay and in our own"
+        " eCommerce shop.Your tasksBuild the app"
+    )
+    assert view.text_lines(text) == [
+        "We build apps for the iPhone and the iPad, and sell on eBay and in our own"
+        " eCommerce shop.",
+        "Your tasks",
+        "Build the app",
+    ]
+
+
+def test_a_name_inside_two_words_that_met_does_not_hide_the_break() -> None:
+    text = (
+        "You answer questions of our users and keep notes about them in the internal wiki"
+        "Phone support two days a week"
+    )
+    assert view.text_lines(text)[1] == "Phone support two days a week"

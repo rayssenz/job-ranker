@@ -589,3 +589,32 @@ def test_version_4_database_is_upgraded_and_keeps_its_rows(tmp_path: Path) -> No
     connection = sqlite3.connect(path)
     assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
     connection.close()
+
+
+def test_version_5_database_is_upgraded_and_keeps_its_ratings(tmp_path: Path) -> None:
+    path = tmp_path / "ranker.db"
+    with Store(path) as store:
+        first = saved(store, posting(1))
+        second = saved(store, posting(2))
+        store.label(first, 4, T1)
+        store.label(second, 2, T2)
+        store.label(saved(store, posting(3)), 5, T2)
+    connection = sqlite3.connect(path)
+    # A rating that another one replaced is a row too, and has to be kept.
+    connection.execute("UPDATE labels SET replaced_by = 1 WHERE case_no = 3")
+    connection.commit()
+    connection.close()
+    with Store(path) as store:
+        before = store.labels(replaced=True)
+    connection = sqlite3.connect(path)
+    connection.execute("DROP TABLE outlines")
+    connection.execute("PRAGMA user_version = 5")
+    connection.commit()
+    connection.close()
+    with Store(path) as store:
+        assert [label.replaced_by for label in before] == [None, None, 1]
+        assert store.labels(replaced=True) == before
+        assert store.outline_of("key") is None
+    connection = sqlite3.connect(path)
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+    connection.close()
