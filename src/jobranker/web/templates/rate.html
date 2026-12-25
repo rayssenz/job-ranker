@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block scripts %}<script src="/static/rate.js" defer></script>{% endblock %}
+{% block lead %}
+<p class="sub">{{ tuning }} to tune on, {{ held }} held back for the test. {{ left }} left to rate.</p>
+{% endblock %}
+{% block main %}
+{% if empty %}
+<p class="empty">{{ empty }}</p>
+{% endif %}
+{% if changed %}
+<p class="saved">A job changed after its page was opened, so that rating was not saved.{% if job %} Read the job below before you rate it.{% endif %}</p>
+{% endif %}
+{% if job %}
+<section class="rate">
+  <h2 class="rate-title">{{ job.title }}</h2>
+  <p class="meta"><span>{{ job.company }}</span>{% if job.location %}<span>{{ job.location }}</span>{% endif %}<span>{{ job.remote }}</span></p>
+  <form class="rating" method="post" action="/rate">
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="posting" value="{{ job.id }}">
+    <input type="hidden" name="seen" value="{{ job.seen }}">
+    <p class="rate-ask">{% if editing %}You rated this job {{ job.fit }}. Press another number to change it.{% else %}How well does this job fit you? Press a number.{% endif %}</p>
+    <div class="fits">
+      {% for fit, word in scale.items() -%}
+      <button class="button fit" type="submit" name="fit" value="{{ fit }}" data-key="{{ fit }}"{% if job.fit == fit %} aria-pressed="true"{% endif %}><b>{{ fit }}</b> {{ word }}</button>
+      {% endfor %}
+    </div>
+  </form>
+  <div class="rate-more">
+    {% if editing %}
+    <a class="button quiet" href="/rate">Back to the next job</a>
+    {% if earlier %}<a class="button quiet" href="/rate?job={{ earlier }}">Earlier rating</a>{% endif %}
+    {% else %}
+    <form class="skipping" method="post" action="/rate/skip">
+      <input type="hidden" name="token" value="{{ token }}">
+      <input type="hidden" name="posting" value="{{ job.id }}">
+      <button class="button quiet" type="submit" data-key="s">Skip (S)</button>
+    </form>
+    {% endif %}
+    {% if job.link %}
+    <a class="button quiet" href="{{ job.link }}" target="_blank" rel="noopener noreferrer">Open posting</a>
+    {% endif %}
+  </div>
+  <div class="rate-text">
+    {% for kind, line in blocks -%}
+    {% if kind == "head" %}<h3>{{ line }}</h3>{% else %}<p>{{ line }}</p>{% endif %}
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+{% if latest %}
+<p class="saved">Rated {{ latest.fit }}: {{ latest.title }} <a href="/rate?job={{ latest.posting_id }}" data-key="b">Change it (B)</a></p>
+{% endif %}
+<ul class="tally" aria-label="Ratings so far">
+  {% for fit, number in per_fit -%}
+  <li><b>{{ fit }}</b> × {{ number }}</li>
+  {% endfor %}
+</ul>
+{% endblock %}

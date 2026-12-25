@@ -4,7 +4,7 @@ A command-line program that collects new job postings from public company job fe
 
 ## Status
 
-Milestone 1 is done: `jobrank collect` fetches postings from Greenhouse, Lever and Ashby company feeds (Personio was added later) and from a LinkedIn search, and stores them in a local SQLite file. Milestone 2 is done: `jobrank rules` drops the postings that cannot fit a private profile, and `jobrank list` prints the rest. Milestone 3 is done: `jobrank dashboard` shows the postings that passed as cards in the browser, with a decision per posting. Milestone 4 is done: `jobrank judge` has Claude say yes or no to each posting that passed, with reasons. How good the judge is has not been measured yet.
+Milestone 1 is done: `jobrank collect` fetches postings from Greenhouse, Lever and Ashby company feeds (Personio was added later) and from a LinkedIn search, and stores them in a local SQLite file. Milestone 2 is done: `jobrank rules` drops the postings that cannot fit a private profile, and `jobrank list` prints the rest. Milestone 3 is done: `jobrank dashboard` shows the postings that passed as cards in the browser, with a decision per posting. Milestone 4 is done: `jobrank judge` has Claude say yes or no to each posting that passed, with reasons. Milestone 5 adds the page **Rate** to the dashboard, where postings are rated by hand from 1 to 5. These ratings are what the judge will be measured against. How good the judge is has not been measured yet.
 
 ## Quick start
 
@@ -87,6 +87,7 @@ The command applies the rules, starts a small web application on `http://127.0.0
 - **To review** shows the postings that passed the rules as cards, newest first. "Applied" and "Not for me" move a posting to its own tab, so the list gets shorter. A switch keeps student and junior titles only, and a search field looks in title, company and place.
 - A card that was judged shows "Fits" or "Does not fit" with the reasons. The switch "Only yes" keeps the yes cards, with the fewest missing requirements first. It is off at the start, so a posting with a no is still shown. The dashboard reads `profile.yaml` once, at its start. After a change of the profile, start it again, or the cards say "Not judged yet".
 - **Applied** and **Not for me** show what was decided, each with "Undo".
+- **Rate** shows one posting at a time with its full text and takes a rating from 1 (no fit) to 5 (great). The keys `1` to `5` rate, `S` skips and `B` opens the last rating again. The page hides what the judge said and what was decided, so a rating is not copied from either. Every rating is stored in the database and copied to `labels.jsonl` beside it. The text of a job is shown in sections and paragraphs. `jobrank outline` has a small model name the lines that are section titles in the next jobs to rate. It sends the start of each line and no profile, the model answers with line numbers, and the text itself is never rewritten. Without it the titles are guessed from the shape of the lines. `jobrank labels` prints how many jobs are rated per value and per set, and fails when one job is in both sets. `jobrank labels-restore data/labels.jsonl` puts the ratings from the copy back into a database that lost them. When some jobs are not collected yet, it can be run again later for the rest.
 - **Runs** shows the last ten collection runs and the sources that the latest one did not collect.
 
 The page has a playful look with motion: cards pop in, a card that is new today has eyes that follow the pointer, and "Applied" slaps a sticker on the card. With reduced motion set in the system, nothing moves.
@@ -103,6 +104,7 @@ The application answers on this machine only, sends no request, and loads no fil
 - [Milestone 3: local dashboard](docs/specs/2026-11-19-m3-dashboard.md)
 - [Dashboard: the toy box look](docs/specs/2026-11-20-dashboard-toy-box-look.md)
 - [Milestone 4: judge](docs/specs/2026-11-20-m4-judge.md)
+- [Milestone 5: rating jobs by hand](docs/specs/2026-12-05-m5-rating-page.md)
 - Decision records live in `docs/decisions/`.
 
 ## How this was built

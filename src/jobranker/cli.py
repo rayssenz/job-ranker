@@ -16,18 +16,21 @@ import uvicorn
 from fastapi import FastAPI
 from rich.console import Console
 
-from jobranker import judging
+from jobranker import judging, outlining
 from jobranker.collect import DEFAULT_MAX_RESULTS, collect, utc_now
 from jobranker.config import ConfigError, load_companies, load_searches, read_token
 from jobranker.display import RunDisplay, summary
-from jobranker.judge.base import Judge, JudgeFailure, JudgeUnavailable
+from jobranker.judge.base import Judge, JudgeFailure, JudgeUnavailable, LimitReached
 from jobranker.judge.claude_code import DEFAULT_MODEL, ClaudeCodeJudge, check_ready
+from jobranker.labels import TARGET, read_backup, shuffled
 from jobranker.models import Verdict
+from jobranker.outlining import ClaudeCodeOutliner, Outliner
 from jobranker.profile import EXAMPLE, Profile, ProfileError, load_profile
 from jobranker.rules import RULES_VERSION, Reason
 from jobranker.screening import apply_rules
 from jobranker.sources import linkedin
-from jobranker.store import Store, StoredPosting, StoreError
+from jobranker.store import FITS, Store, StoredPosting, StoreError
+from jobranker.web import view
 from jobranker.web.app import create_app
 
 FEED_TIMEOUT_SECONDS = 20.0
@@ -209,6 +212,72 @@ def list_command(
         typer.echo(f"  {posting.url}")
 
 
+def _open_store(db: Path) -> Store:
+    """Open the store, or stop with a short message."""
+    try:
+        # Opening a missing file would create it, which hides a mistyped path.
+        if not db.is_file():
+            raise StoreError(f"{db}: not found. Run `jobrank collect` first.")
+        return Store(db)
+    except StoreError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from None
+
+
+@app.command("labels")
+def labels_command(db: DatabaseOption = Path("data/ranker.db")) -> None:
+    """Count the ratings given by hand and check that no job is in both sets."""
+    # Both are read under the lock, so a rating given at this moment cannot fall between them.
+    with _open_store(db) as store, store.locked():
+        every = store.labels(replaced=True)
+        conflicts = store.set_conflicts()
+    labels = [label for label in every if label.replaced_by is None]
+    replaced = len(every) - len(labels)
+    typer.echo(f"{len(labels)} of about {TARGET} jobs rated")
+    for fit in FITS:
+        sets = [label.split for label in labels if label.fit == fit]
+        tune, test = sets.count("dev"), sets.count("test")
+        typer.echo(f"rating {fit}: {len(sets)} (tune {tune}, test {test})")
+    held = sum(label.split == "test" for label in labels)
+    typer.echo(f"tune {len(labels) - held}, test {held}")
+    typer.echo(f"replaced by a link: {replaced}")
+    for first, second in conflicts:
+        typer.echo(f"Case {first} and case {second} are one job in both sets.")
+    if conflicts:
+        raise typer.Exit(1)
+    typer.echo("No job is in both sets.")
+
+
+@app.command("labels-restore")
+def labels_restore_command(
+    copy: Annotated[Path, typer.Argument(help="The copy of the ratings, labels.jsonl.")],
+    db: DatabaseOption = Path("data/ranker.db"),
+) -> None:
+    """Put the ratings from a copy back into a database that lost all or some of them."""
+    try:
+        if not copy.is_file():
+            raise ValueError(f"{copy}: not found.")
+        labels = read_backup(copy)
+        with _open_store(db) as store:
+            missing = store.restore_labels(labels)
+    except (ValueError, StoreError) as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"restored {len(labels) - len(missing)} of {len(labels)} ratings")
+    if missing:
+        cases = ", ".join(str(case) for case in missing)
+        typer.echo(
+            "Not restored, because no stored posting has the rated text or another rating has"
+            f" the number: {_noun_cases(len(missing))} {cases}. They stay in the copy."
+            " Collect again and repeat this command before you rate more jobs."
+        )
+        raise typer.Exit(1)
+
+
+def _noun_cases(number: int) -> str:
+    return "case" if number == 1 else "cases"
+
+
 DEFAULT_JUDGE_LIMIT = 40
 STOP_MESSAGES = {
     judging.PLAN_LIMIT: "Stopped: the plan limit is reached. Run again after it resets.",
@@ -224,6 +293,102 @@ def make_judge(model: str) -> Judge:
     """The real judge, after the checks that it can run and is not billed. Tests replace this."""
     check_ready()
     return ClaudeCodeJudge(model)
+
+
+def make_outliner(model: str) -> Outliner:
+    """The real outliner, after the same checks as the judge. Tests replace this."""
+    check_ready()
+    return ClaudeCodeOutliner(model)
+
+
+DEFAULT_OUTLINE_LIMIT = 10
+
+
+@app.command("outline")
+def outline_command(
+    profile: ProfileOption = Path("profile.yaml"),
+    db: DatabaseOption = Path("data/ranker.db"),
+    limit: Annotated[
+        int, typer.Option(min=1, help="Most texts to send in this run.")
+    ] = DEFAULT_OUTLINE_LIMIT,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Print how many texts wait, and send nothing.")
+    ] = False,
+    model: Annotated[str, typer.Option(help="The model that names the titles.")] = DEFAULT_MODEL,
+) -> None:
+    """Have Claude name the section titles in the next postings of the rating page.
+
+    Sends the start of each line of a posting to the model provider through Claude Code,
+    on its plan login. Sends no profile. Changes how a text is shown and nothing else.
+    """
+    loaded, store = _open(profile, db)
+    with store:
+        apply_rules(store, loaded, utc_now())
+        # The order of the rating page, so the next postings to rate come first.
+        # Two postings with the same text share their titles, so the text is sent once.
+        texts: dict[str, str] = {}
+        for stored in shuffled(store.unlabelled_groups(loaded.digest, RULES_VERSION)):
+            text = stored.posting.description
+            key = view.outline_key(text)
+            if key not in texts and view.text_lines(text) and store.outline_of(key) is None:
+                texts[key] = text
+        # Texts whose calls failed wait behind the others, so they never hold them up.
+        failures = store.outline_failures()
+        waiting = sorted(texts.items(), key=lambda item: failures.get(item[0], 0))
+        if dry_run:
+            noun = "text waits" if len(waiting) == 1 else "texts wait"
+            typer.echo(f"{len(waiting)} {noun} for titles")
+            return
+        try:
+            outliner = make_outliner(model)
+        except JudgeUnavailable as error:
+            typer.echo(str(error), err=True)
+            raise typer.Exit(1) from None
+        done = failed = row = 0
+        tokens_in = tokens_out = milliseconds = 0
+        cost = 0.0
+        stopped = None
+        for key, text in waiting[:limit]:
+            try:
+                named = outliner.titles(view.text_lines(text))
+            except LimitReached as reached:
+                stopped = judging.SPEND_LIMIT if reached.spend else judging.PLAN_LIMIT
+                break
+            except JudgeFailure as failure:
+                store.record_outline_failure(key, utc_now())
+                failed += 1
+                row += 1
+                typer.echo(f"failed: {failure.reason}")
+                if row == judging.FAILURES_IN_A_ROW:
+                    stopped = judging.FAILURES
+                    break
+                continue
+            row = 0
+            done += 1
+            tokens_in += named.input_tokens
+            tokens_out += named.output_tokens
+            milliseconds += named.duration_ms
+            cost += named.cost_usd
+            store.save_outline(
+                key,
+                named.lines,
+                model=named.model,
+                prompt_version=outlining.PROMPT_VERSION,
+                input_tokens=named.input_tokens,
+                output_tokens=named.output_tokens,
+                duration_ms=named.duration_ms,
+                cost_usd=named.cost_usd,
+                now=utc_now(),
+            )
+            typer.echo(f"{done}: {len(named.lines)} titles")
+    typer.echo(f"done {done}, failed {failed}, waiting {len(waiting) - done}")
+    typer.echo(
+        f"tokens in {tokens_in}, out {tokens_out}, {milliseconds / 1000:.1f} s,"
+        f" notional cost ${cost:.4f}"
+    )
+    if stopped is not None:
+        typer.echo(STOP_MESSAGES[stopped], err=True)
+        raise typer.Exit(1)
 
 
 def _report(stored: StoredPosting, outcome: Verdict | JudgeFailure) -> None:

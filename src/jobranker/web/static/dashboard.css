@@ -814,6 +814,112 @@ main {
   }
 }
 
+/* The rating page: one job, its full text, and five buttons. Tangerine is not used here,
+   so no rating looks like the one to press. */
+.rate {
+  max-width: 78ch;
+  margin: 10px 0 26px;
+  padding: 22px 26px 26px;
+  border: var(--line);
+  border-radius: 24px;
+  background: var(--card);
+  box-shadow: 8px 8px 0 var(--brand);
+}
+
+.rate-title {
+  margin: 0 0 4px;
+  font-family: var(--display);
+  font-size: 30px;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+.rate-ask {
+  margin: 20px 0 12px;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.fits,
+.rate-more {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.rate-more {
+  margin-top: 20px;
+}
+
+.rate-more form {
+  display: contents;
+}
+
+.button.fit {
+  min-width: 112px;
+}
+
+.button.fit b {
+  font-family: var(--display);
+  font-size: 22px;
+}
+
+/* The rating a job already has. */
+.button.fit[aria-pressed="true"] {
+  background: var(--fresh);
+}
+
+.rate-text {
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 2px dashed var(--ink);
+  overflow-wrap: anywhere;
+}
+
+/* Each block of the text stands apart, and a section title is easy to find when scanning. */
+.rate-text p {
+  max-width: 68ch;
+  margin: 0 0 12px;
+  line-height: 1.6;
+}
+
+.rate-text h3 {
+  margin: 30px 0 12px;
+  padding: 2px 0 2px 12px;
+  border-left: 8px solid var(--brand);
+  color: var(--brand);
+  font-family: var(--display);
+  font-size: 21px;
+  line-height: 1.25;
+}
+
+.rate-text h3:first-child {
+  margin-top: 0;
+}
+
+.saved {
+  margin: 0 0 18px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.tally {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tally li {
+  padding: 1px 12px;
+  border: 2px solid var(--ink);
+  border-radius: 99px;
+  background: var(--card);
+  font-weight: 500;
+}
+
 /* A person who asked for less motion gets none, and loses nothing else. */
 @media (prefers-reduced-motion: reduce) {
   *,

@@ -6,6 +6,8 @@ data/
 .env.*
 !.env.example
 *.db
+labels*.jsonl
+labels*.jsonl.partial
 .venv/
 __pycache__/
 .pytest_cache/
@@ -13,3 +15,4 @@ __pycache__/
 .mypy_cache/
 client_secret*.json
 .superpowers/
+.DS_Store

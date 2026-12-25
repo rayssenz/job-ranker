@@ -10,6 +10,134 @@ NOW = datetime(2026, 11, 19, 12, 0, tzinfo=UTC)
 PROFILE = Profile(places=["Lisbon"], levels=Levels(accept=["working student", "junior"]))
 
 
+LONG_BLOCK = (
+    "We build tools for warehouses and ship them every week to forty sites in six countries."
+)
+
+STRUCTURED = "\n".join(
+    [
+        "ABOUT US",
+        LONG_BLOCK,
+        "Your tasks:",
+        "Build data pipelines in Python and SQL for the planning team and keep them healthy.",
+        "Evaluate models and report the results to two senior engineers every single week.",
+        "Your profile",
+        "A degree in computer science or a similar field, and good Python from real projects.",
+        "Why us?",
+        LONG_BLOCK,
+        "Competitive salary",
+        "25 days of holiday",
+        "Apply now",
+    ]
+)
+
+
+def test_outline_finds_the_titles_of_the_sections() -> None:
+    blocks = view.outline(STRUCTURED)
+    assert [line for kind, line in blocks if kind == "head"] == [
+        "ABOUT US",
+        "Your tasks:",
+        "Your profile",
+        "Why us?",
+    ]
+
+
+GLUED = (
+    "Place: Remote or Lisbon. Length: 3 to 6 monthsDo you like to build things that people"
+    " use every day? Join our team as an intern.About us:Northwind Robotics builds tools for"
+    " warehouses and ships them every week to forty sites.Your tasks🛠️ What you doBuild our"
+    " backend in PythonWork with JavaScript and GitHub in our DevOps teamTalk to users (two"
+    " days a week)Write tests.We offer:Good coffee"
+)
+
+
+def test_outline_keeps_every_character_in_its_order() -> None:
+    wall = "Train and ship ranking models. " * 40
+    for text in (STRUCTURED, wall, GLUED, "One line.", "", "  \n\n Two   spaces. \n"):
+        shown = "".join(line for _, line in view.outline(text))
+        assert "".join(shown.split()) == "".join(text.split())
+
+
+def test_outline_puts_back_the_line_breaks_a_source_dropped() -> None:
+    blocks = view.outline(GLUED)
+    assert blocks == [
+        ("text", "Place: Remote or Lisbon. Length: 3 to 6 months"),
+        (
+            "text",
+            "Do you like to build things that people use every day? Join our team as an intern.",
+        ),
+        ("head", "About us:"),
+        (
+            "text",
+            "Northwind Robotics builds tools for warehouses and ships them every week to"
+            " forty sites.",
+        ),
+        ("text", "Your tasks"),
+        ("head", "🛠️ What you do"),
+        ("text", "Build our backend in Python"),
+        # Names with a capital inside stay one word.
+        ("text", "Work with JavaScript and GitHub in our DevOps team"),
+        ("text", "Talk to users (two days a week)"),
+        ("text", "Write tests."),
+        ("head", "We offer:"),
+        ("text", "Good coffee"),
+    ]
+
+
+def test_outline_breaks_after_a_closing_mark_that_follows_a_quote() -> None:
+    text = 'She said "before the hype".Tasks:Build things with us and learn a lot every day.'
+    assert view.outline(text) == [
+        ("text", 'She said "before the hype".'),
+        ("head", "Tasks:"),
+        ("text", "Build things with us and learn a lot every day."),
+    ]
+
+
+def test_outline_takes_a_list_marked_with_symbols_for_no_titles() -> None:
+    text = "What you get:\n✅ Good coffee\n✅ A laptop\n✅ Time to learn\nApply now."
+    assert [kind for kind, _ in view.outline(text)] == ["head", "text", "text", "text", "text"]
+
+
+def test_outline_leaves_a_text_with_its_line_breaks_as_it_is() -> None:
+    text = "ABOUT US\nWe use PythonAnd more.\nSecond line here.\nThird line here.\nLast."
+    assert ("text", "We use PythonAnd more.") in view.outline(text)
+
+
+def test_outline_cuts_a_wall_of_text_into_paragraphs() -> None:
+    wall = "Train and ship ranking models. " * 40
+    blocks = view.outline(wall)
+    assert len(blocks) >= 3 and {kind for kind, _ in blocks} == {"text"}
+    assert all(len(line) < 450 and line.endswith(".") for _, line in blocks)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Good Python.",
+        "3,000 people in six countries",
+        "A short line that is still a little too long to be a title of anything here",
+        "python and sql",
+        "—",
+    ],
+)
+def test_outline_takes_no_ordinary_short_line_for_a_title(line: str) -> None:
+    assert view.outline(f"{LONG_BLOCK}\n{line}\n{LONG_BLOCK}") == [
+        ("text", LONG_BLOCK),
+        ("text", line),
+        ("text", LONG_BLOCK),
+    ]
+
+
+def test_outline_takes_no_last_line_and_no_line_in_a_list_for_a_title() -> None:
+    blocks = view.outline("Benefits:\nCompetitive salary\nGym pass\nApply now")
+    assert blocks == [
+        ("head", "Benefits:"),
+        ("text", "Competitive salary"),
+        ("text", "Gym pass"),
+        ("text", "Apply now"),
+    ]
+
+
 def test_short_text_is_not_cut() -> None:
     assert view.excerpt("Build models.") == ("Build models.", False)
 
@@ -171,3 +299,24 @@ def test_source_names_for_the_person() -> None:
         "ashby": "company page",
         "linkedin": "LinkedIn",
     }
+
+
+def test_a_name_that_starts_small_is_not_cut_in_two() -> None:
+    text = (
+        "We build apps for the iPhone and the iPad, and sell on eBay and in our own"
+        " eCommerce shop.Your tasksBuild the app"
+    )
+    assert view.text_lines(text) == [
+        "We build apps for the iPhone and the iPad, and sell on eBay and in our own"
+        " eCommerce shop.",
+        "Your tasks",
+        "Build the app",
+    ]
+
+
+def test_a_name_inside_two_words_that_met_does_not_hide_the_break() -> None:
+    text = (
+        "You answer questions of our users and keep notes about them in the internal wiki"
+        "Phone support two days a week"
+    )
+    assert view.text_lines(text)[1] == "Phone support two days a week"

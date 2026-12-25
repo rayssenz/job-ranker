@@ -303,7 +303,10 @@ FOREIGN_HOSTS = [
 
 
 @pytest.mark.parametrize("host", FOREIGN_HOSTS)
-@pytest.mark.parametrize("path", ["/", "/applied", "/runs", "/static/dashboard.css", "/nothing"])
+@pytest.mark.parametrize(
+    "path",
+    ["/", "/applied", "/rate", "/runs", "/static/dashboard.css", "/static/rate.js", "/nothing"],
+)
 def test_request_with_a_foreign_host_is_refused(db: Path, path: str, host: str) -> None:
     response = site(db).get(path, headers={"Host": host})
     assert response.status_code == 400
