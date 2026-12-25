@@ -60,15 +60,20 @@ def read_backup(path: Path) -> list[Label]:
     return labels
 
 
-def _cases(text: str) -> set[tuple[object, ...]] | None:
-    """What identifies each rating in a copy: its number and everything that was rated.
+def _cases(text: str) -> dict[tuple[object, ...], datetime] | None:
+    """What identifies each rating in a copy, its number and what was rated, and its time.
 
     None when the copy cannot be read.
     """
     names = ("case", "company", "title", "location", "remote", "description")
     try:
         lines = [json.loads(line) for line in text.split("\n") if line.strip()]
-        return {tuple(line[name] for name in names) for line in lines}
+        return {
+            tuple(line[name] for name in names): datetime.fromisoformat(
+                line["labelled_at"]
+            ).astimezone()
+            for line in lines
+        }
     except (ValueError, KeyError, TypeError):
         return None
 
@@ -94,7 +99,8 @@ def write_backup(store: Store, path: Path, now: datetime) -> None:
     middle leaves the older copy.
 
     A rating is never removed, and its number and text never change. So when the older
-    copy holds a rating that the database does not, the database was lost or replaced.
+    copy holds a rating that the database does not, or a newer value or time for one, the
+    database was lost or replaced.
     The older copy is then kept under another name and not written over.
     """
     lines = []
@@ -107,7 +113,10 @@ def write_backup(store: Store, path: Path, now: datetime) -> None:
     if path.exists():
         # A copy that was cut off in the middle of a character is read as far as it goes.
         before = _cases(path.read_text(encoding="utf-8", errors="replace"))
-        if before is None or not before <= (_cases(content) or set()):
+        after = _cases(content) or {}
+        if before is None or any(
+            key not in after or moment > after[key] for key, moment in before.items()
+        ):
             _set_aside(path, now)
     partial = path.with_name(path.name + ".partial")
     partial.write_text(content, encoding="utf-8")

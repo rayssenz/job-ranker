@@ -252,3 +252,42 @@ def test_outline_does_not_start_when_claude_code_is_not_ready(
 ) -> None:
     database, profile = setup(tmp_path, monkeypatch, JudgeUnavailable("Not signed in."))
     assert outline(database, profile) == (1, ["Not signed in."])
+
+
+def test_outline_puts_a_text_that_failed_behind_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeOutliner([JudgeFailure("timeout")])
+    database, profile = setup(tmp_path, monkeypatch, fake)
+    assert outline(database, profile, "--limit", "1")[1][1] == "done 0, failed 1, waiting 2"
+    # The next run takes the other text first, and the one that failed gets its turn after it.
+    assert outline(database, profile, "--limit", "1")[1][1] == "done 1, failed 0, waiting 1"
+    assert outline(database, profile, "--limit", "1")[1][1] == "done 1, failed 0, waiting 0"
+    assert fake.sent[0] == fake.sent[2] != fake.sent[1]
+    with Store(database) as store:
+        assert store.outline_failures() == {}
+
+
+def test_titles_past_the_lines_the_model_saw_are_still_guessed() -> None:
+    lines = [f"Item {number} of a long list." for number in range(outlining.MAX_LINES)]
+    text = "\n".join(["ABOUT US", *lines, "WHAT WE OFFER", "Good coffee and a laptop."])
+    heads = [line for kind, line in view.outline(text, (1,)) if kind == "head"]
+    # The model named line 1 and not line 0. Its word counts for every line it was sent.
+    assert heads == ["Item 0 of a long list.", "WHAT WE OFFER"]
+
+
+def test_version_6_database_is_upgraded_and_keeps_its_titles(tmp_path: Path) -> None:
+    path = tmp_path / "ranker.db"
+    with Store(path) as store:
+        save(store, "key", (2, 5))
+    connection = sqlite3.connect(path)
+    connection.execute("DROP TABLE IF EXISTS outline_failures")
+    connection.execute("PRAGMA user_version = 6")
+    connection.commit()
+    connection.close()
+    with Store(path) as store:
+        assert store.outline_of("key") == (2, 5)
+        assert store.outline_failures() == {}
+        store.record_outline_failure("other", NOW)
+        store.record_outline_failure("other", NOW)
+        assert store.outline_failures() == {"other": 2}

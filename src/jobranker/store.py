@@ -14,7 +14,7 @@ from typing import Self
 
 from jobranker.models import Posting, Remote, Verdict
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 _SCHEMA_V1 = """
 CREATE TABLE postings (
@@ -136,6 +136,15 @@ CREATE TABLE outlines (
 );
 """
 
+# Texts whose call for titles failed, so that they wait behind the others.
+_SCHEMA_V7 = """
+CREATE TABLE outline_failures (
+  text_key TEXT PRIMARY KEY,
+  failures INTEGER NOT NULL,
+  last_failed TEXT NOT NULL
+);
+"""
+
 # Step n brings a database from version n - 1 to version n.
 _STEPS = {
     1: _SCHEMA_V1,
@@ -144,6 +153,7 @@ _STEPS = {
     4: _SCHEMA_V4,
     5: _SCHEMA_V5,
     6: _SCHEMA_V6,
+    7: _SCHEMA_V7,
 }
 
 # A result counts only for the posting text, the profile and the rules it was computed for.
@@ -240,6 +250,12 @@ def text_digest(company: str, title: str, location: str, remote: str, descriptio
     # JSON keeps the fields apart whatever characters they hold.
     joined = json.dumps([company, title, location, remote, description], ensure_ascii=False)
     return hashlib.sha256(joined.encode()).hexdigest()
+
+
+def _rated(label: Label) -> tuple[object, ...]:
+    """What never changes about a rating: its text, its first value and its set."""
+    text = (label.company, label.title, label.location, label.remote, label.description)
+    return (*text, label.first_fit, label.split)
 
 
 def _judge_input(content_hash: str, company: str) -> str:
@@ -387,11 +403,12 @@ class Store:
             )
         self._settle_labels()
 
-    def _settle_labels(self) -> None:
+    def _settle_labels(self, ties: Iterable[tuple[int, int]] = ()) -> None:
         """Keep one rating per group after the links changed. The first one given counts.
 
         Two postings that were rated apart can be linked later. Both ratings stay stored,
-        and the later one is marked as replaced, so one job is never in both sets.
+        and the later one is marked as replaced, so one job is never in both sets. `ties`
+        are pairs of cases that are one job for another reason than a link of today.
         """
         rows = self._db.execute(
             f"SELECT l.case_no, l.replaced_by, {_GROUP.format('p')} AS grp FROM labels l"
@@ -400,6 +417,9 @@ class Store:
         # A replaced rating still ties its posting to the rating that counts. So the
         # ratings of one group, replaced or not, must all lead to the same one.
         counts = {row["case_no"]: row["replaced_by"] or row["case_no"] for row in rows}
+        for one, other in ties:
+            low, high = sorted((counts[one], counts[other]))
+            counts = {case: low if to == high else to for case, to in counts.items()}
         settled = False
         while not settled:
             settled = True
@@ -839,10 +859,12 @@ class Store:
             split = "test" if same.fetchone()[0] % SPLIT_ROUND == SPLIT_ROUND - 1 else "dev"
             # A posting with the company and title of a rated one is the same job in
             # another place or posted again. It gets its own rating and goes to the set
-            # of the first, so no job is tuned on and then tested on.
+            # of the first, so no job is tuned on and then tested on. When the first was
+            # replaced, the set of the rating that counts for it is the one to follow.
             twin = self._db.execute(
-                "SELECT split FROM labels WHERE match_key = ? AND match_key != ''"
-                " ORDER BY case_no LIMIT 1",
+                "SELECT k.split FROM labels l"
+                " JOIN labels k ON k.case_no = COALESCE(l.replaced_by, l.case_no)"
+                " WHERE l.match_key = ? AND l.match_key != '' ORDER BY l.case_no LIMIT 1",
                 (row["match_key"],),
             ).fetchone()
             if twin is not None:
@@ -905,8 +927,9 @@ class Store:
         cost_usd: float,
         now: datetime,
     ) -> None:
-        """Store the titles of one text, in place of older ones."""
+        """Store the titles of one text, in place of older ones, and forget its failures."""
         with self._db:
+            self._db.execute("DELETE FROM outline_failures WHERE text_key = ?", (text_key,))
             self._db.execute(
                 "INSERT OR REPLACE INTO outlines VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
@@ -922,17 +945,34 @@ class Store:
                 ),
             )
 
+    def record_outline_failure(self, text_key: str, now: datetime) -> None:
+        """Count one failed call for the titles of this text."""
+        with self._db:
+            self._db.execute(
+                "INSERT INTO outline_failures VALUES (?, 1, ?) ON CONFLICT (text_key)"
+                " DO UPDATE SET failures = failures + 1, last_failed = excluded.last_failed",
+                (text_key, _to_text(now)),
+            )
+
+    def outline_failures(self) -> dict[str, int]:
+        """How often the call for titles failed, per text that still has none."""
+        return dict(self._db.execute("SELECT text_key, failures FROM outline_failures"))
+
     def set_conflicts(self) -> list[tuple[int, int]]:
         """Pairs of cases that count, are one job, and are in different sets.
 
         One job means: the same company and title when rated, the same text, or postings
-        that are linked now. An empty list is what the evaluation relies on.
+        that are linked now. A replaced rating stands for the one that counts for it, so
+        two ratings are also found when only a replaced one connects them. An empty list is
+        what the evaluation relies on.
         """
         rows = self._db.execute(
-            "SELECT a.case_no, b.case_no FROM labels a"
-            " JOIN labels b ON a.case_no < b.case_no AND a.split != b.split"
+            "SELECT DISTINCT MIN(ka.case_no, kb.case_no), MAX(ka.case_no, kb.case_no)"
+            " FROM labels a JOIN labels b ON a.case_no < b.case_no"
+            " JOIN labels ka ON ka.case_no = COALESCE(a.replaced_by, a.case_no)"
+            " JOIN labels kb ON kb.case_no = COALESCE(b.replaced_by, b.case_no)"
             " JOIN postings pa ON pa.id = a.posting_id JOIN postings pb ON pb.id = b.posting_id"
-            " WHERE a.replaced_by IS NULL AND b.replaced_by IS NULL AND ("
+            " WHERE ka.split != kb.split AND ("
             "  (a.match_key != '' AND a.match_key = b.match_key)"
             "  OR (a.company = b.company AND a.title = b.title AND a.description = b.description)"
             f"  OR {_GROUP.format('pa')} = {_GROUP.format('pb')}"
@@ -941,19 +981,37 @@ class Store:
         return [(row[0], row[1]) for row in rows]
 
     def restore_labels(self, labels: Sequence[Label]) -> list[int]:
-        """Put ratings from a copy back into a database that holds none.
+        """Put ratings from a copy back, into a database with none or with a part of them.
 
         A rating belongs to a stored posting, so it is put back only when a posting with
         exactly the rated text is stored. Gives back the case numbers that were left out.
-        Case numbers, sets and times are kept as they are in the copy.
+        They can be put back later, when their postings are collected. Case numbers, sets
+        and times are kept as they are in the copy. A rating that is there already stays,
+        unless the copy holds a newer one for it.
         """
         missing: list[int] = []
-        restored: set[int] = set()
-        taken: set[int] = set()
         with self.locked():
-            if self._db.execute("SELECT 1 FROM labels LIMIT 1").fetchone() is not None:
-                raise StoreError("The database already holds ratings. Nothing was restored.")
+            stored = {label.case: label for label in self.labels(replaced=True)}
+            taken = {label.posting_id for label in stored.values()}
+            restored = {
+                label.case
+                for label in labels
+                if label.case in stored and _rated(label) == _rated(stored[label.case])
+            }
+            if stored and not restored:
+                raise StoreError("The database holds other ratings. Nothing was restored.")
             for label in sorted(labels, key=lambda label: label.case):
+                if label.case in restored:
+                    if label.labelled_at > stored[label.case].labelled_at:
+                        self._db.execute(
+                            "UPDATE labels SET fit = ?, labelled_at = ? WHERE case_no = ?",
+                            (label.fit, _to_text(label.labelled_at), label.case),
+                        )
+                    continue
+                if label.case in stored:
+                    # A rating given since the first restore has the number.
+                    missing.append(label.case)
+                    continue
                 # The row the rating had comes first, then any other with the same text.
                 rows = self._db.execute(
                     "SELECT id, match_key FROM postings WHERE company = ? AND title = ?"
@@ -976,7 +1034,7 @@ class Store:
                     self._db.execute(
                         "INSERT INTO labels (case_no, posting_id, fit, first_fit, split,"
                         " match_key, company, title, location, remote, description,"
-                        " labelled_at, replaced_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        " labelled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (
                             label.case,
                             row["id"],
@@ -990,7 +1048,6 @@ class Store:
                             label.remote,
                             label.description,
                             _to_text(label.labelled_at),
-                            label.replaced_by if label.replaced_by in restored else None,
                         ),
                     )
                 except sqlite3.IntegrityError:
@@ -1000,6 +1057,12 @@ class Store:
                     ) from None
                 taken.add(row["id"])
                 restored.add(label.case)
+            # The links depend on the order of collection, so they can differ from before.
+            self._settle_labels(
+                (label.case, label.replaced_by)
+                for label in labels
+                if label.case in restored and label.replaced_by in restored
+            )
         return missing
 
     def unlabelled_groups(self, profile_hash: str, rules_version: int) -> list[StoredPosting]:

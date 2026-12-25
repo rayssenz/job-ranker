@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 
 from jobranker.models import Posting
+from jobranker.outlining import MAX_LINES
 from jobranker.profile import Profile
 from jobranker.text import contains_phrase, normalise
 
@@ -166,7 +167,8 @@ def outline(text: str, titles: Collection[int] | None = None) -> list[tuple[str,
     """The text of a posting as blocks to show: ("head", line) or ("text", line).
 
     `titles` are the numbers of the lines that a model named as titles of sections.
-    Without them the titles are guessed from the shape of the lines. Only how the text is
+    Without them, and past the lines a model is sent, the titles are guessed from the shape
+    of the lines. Only how the text is
     shown changes. Every character stays, in its order, and only the breaks between the
     blocks are new.
     """
@@ -175,7 +177,7 @@ def outline(text: str, titles: Collection[int] | None = None) -> list[tuple[str,
     for index, line in enumerate(lines):
         before = lines[index - 1] if index else None
         after = lines[index + 1] if index + 1 < len(lines) else None
-        if titles is None:
+        if titles is None or index >= MAX_LINES:
             head = _is_heading(line, before, after)
         else:
             # A whole paragraph is never shown as a title, whatever was named.

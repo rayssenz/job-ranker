@@ -37,7 +37,7 @@ def test_creates_missing_folder_and_schema_version(tmp_path: Path) -> None:
     path = tmp_path / "data" / "ranker.db"
     Store(path).close()
     connection = sqlite3.connect(path)
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
     connection.close()
 
 
@@ -249,7 +249,7 @@ def assert_refused(path: Path) -> None:
     assert error.value.__cause__ is None
 
 
-@pytest.mark.parametrize("version", [-1, 7, 99])
+@pytest.mark.parametrize("version", [-1, 8, 99])
 def test_version_without_an_upgrade_step_is_refused(tmp_path: Path, version: int) -> None:
     path = tmp_path / "ranker.db"
     connection = sqlite3.connect(path)
@@ -372,7 +372,7 @@ def test_version_1_database_is_upgraded_and_keeps_its_rows(tmp_path: Path) -> No
         assert store.pending_rules("profile-a", 1) == [stored]
         assert store.decide(stored.id, Decision.APPLIED, T2)
     connection = sqlite3.connect(path)
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
     connection.close()
 
 
@@ -525,7 +525,7 @@ def test_version_2_database_is_upgraded_and_keeps_its_rows(tmp_path: Path) -> No
         assert store.decide(stored.id, Decision.DISMISSED, T3)
         assert store.decided_groups(Decision.DISMISSED) == [(stored, T3)]
     connection = sqlite3.connect(path)
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
     connection.close()
 
 
@@ -774,7 +774,7 @@ def test_version_3_database_is_upgraded_and_keeps_its_rows(tmp_path: Path) -> No
         store.save_verdict(stored, make_verdict(), "judge-a", 1, T4)
         assert store.current_verdicts([stored.id], "judge-a", 1) == {stored.id: make_verdict()}
     connection = sqlite3.connect(path)
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
     connection.close()
 
 
@@ -786,7 +786,7 @@ def test_version_1_database_is_upgraded_to_the_newest_version(tmp_path: Path) ->
         assert [row["run_id"] for row in store.runs()] == ["run1"]
         assert store.current_verdicts([1], "judge-a", 1) == {}
     connection = sqlite3.connect(path)
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
     connection.close()
 
 

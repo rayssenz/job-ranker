@@ -379,6 +379,25 @@ def test_backup_of_a_lost_database_is_kept_and_not_written_over(tmp_path: Path) 
     assert sorted(file.name for file in tmp_path.glob("labels*")) == [kept.name, "labels.jsonl"]
 
 
+def test_backup_with_a_newer_rating_than_the_database_is_kept(tmp_path: Path) -> None:
+    path = tmp_path / "labels.jsonl"
+    with Store(tmp_path / "ranker.db") as store:
+        row = saved(store, posting(1))
+        store.label(row, 1, T2)
+        write_backup(store, path, T2)
+        # The database is an older one again, in which the job still has its first rating.
+        store.label(row, 4, T1)
+        store.label(saved(store, posting(2)), 5, T2)
+        write_backup(store, path, T2)
+        assert [label.fit for label in read_backup(path)] == [4, 5]
+        aside = tmp_path / "labels.20261202T080000.jsonl"
+        assert [label.fit for label in read_backup(aside)] == [1]
+        # A normal change is newer than the copy, so nothing more is set aside.
+        store.label(row, 3, T2)
+        write_backup(store, path, T2)
+    assert len(list(tmp_path.glob("labels*.jsonl"))) == 2
+
+
 def test_backup_with_the_same_text_from_another_company_is_kept(tmp_path: Path) -> None:
     path = tmp_path / "labels.jsonl"
     with Store(tmp_path / "ranker.db") as store:
@@ -524,14 +543,143 @@ def test_ratings_are_restored_from_the_copy_into_a_new_database(tmp_path: Path) 
     assert all(found is not None and found.case == case for case, found in row_of.items())
 
 
-def test_restore_refuses_a_database_that_holds_ratings(tmp_path: Path) -> None:
+def test_restore_refuses_a_database_that_holds_other_ratings(tmp_path: Path) -> None:
     copy = tmp_path / "labels.jsonl"
     with Store(tmp_path / "ranker.db") as store:
         store.label(saved(store, posting(1)), 4, T1)
         write_backup(store, copy, T1)
-        with pytest.raises(StoreError, match="already holds ratings"):
+    with Store(tmp_path / "other.db") as store:
+        store.label(saved(store, posting(2)), 4, T1)
+        saved(store, posting(1))
+        before = store.labels()
+        with pytest.raises(StoreError, match="holds other ratings"):
             store.restore_labels(read_backup(copy))
-        assert len(store.labels()) == 1
+        assert store.labels() == before
+
+
+def test_a_partial_restore_is_completed_when_the_other_jobs_are_collected(tmp_path: Path) -> None:
+    copy = tmp_path / "labels.jsonl"
+    with Store(tmp_path / "ranker.db") as store:
+        rows = [saved(store, posting(number)) for number in (1, 2, 3)]
+        linked = saved(store, posting(4, source="lever", board="northwind"))
+        for row in (*rows, linked):
+            store.label(row, 4, T1)
+        # Case 4 is replaced by case 1, which is the one the first restore cannot place.
+        store.save(posting(4, source="lever", board="northwind", title="Role 1"), T2)
+        write_backup(store, copy, T2)
+        before = store.labels(replaced=True)
+    assert [label.replaced_by for label in before] == [None, None, None, 1]
+    with Store(tmp_path / "new.db") as store:
+        for item in (posting(2), posting(3), posting(4, source="lever", board="northwind")):
+            saved(store, item)
+        assert store.restore_labels(read_backup(copy)) == [1]
+        assert [label.replaced_by for label in store.labels(replaced=True)] == [None] * 3
+        # Two ratings change in the meantime. The newer one of the database is kept.
+        changed = store.label_of(1)
+        assert changed is not None and changed.case == 2
+        store.label(1, 1, T2)
+        saved(store, posting(1))
+        assert store.restore_labels(read_backup(copy)) == []
+        after = store.labels(replaced=True)
+        assert [(label.case, label.fit, label.split) for label in after] == [
+            (1, 4, "dev"),
+            (2, 1, "dev"),
+            (3, 4, "test"),
+            (4, 4, "dev"),
+        ]
+        assert [label.replaced_by for label in after] == [None, None, None, 1]
+        assert store.restore_labels(read_backup(copy)) == []
+        assert store.labels(replaced=True) == after
+
+
+def test_restore_leaves_out_a_case_whose_number_another_rating_took(tmp_path: Path) -> None:
+    copy = tmp_path / "labels.jsonl"
+    with Store(tmp_path / "ranker.db") as store:
+        for number in (1, 2):
+            store.label(saved(store, posting(number)), 4, T1)
+        write_backup(store, copy, T1)
+    with Store(tmp_path / "new.db") as store:
+        saved(store, posting(1))
+        assert store.restore_labels(read_backup(copy)) == [2]
+        new = store.label(saved(store, posting(3)), 5, T2)
+        assert new is not None and new.case == 2
+        saved(store, posting(2))
+        assert store.restore_labels(read_backup(copy)) == [2]
+        assert [label.title for label in store.labels()] == ["Role 1", "Role 3"]
+
+
+def test_restore_brings_back_a_newer_rating_from_the_copy(tmp_path: Path) -> None:
+    with Store(tmp_path / "ranker.db") as store:
+        row = saved(store, posting(1))
+        older = store.label(row, 4, T1)
+        newer = store.label(row, 1, T2)
+        assert older is not None and newer is not None
+        store.label(row, 4, T1)
+        assert store.restore_labels([newer]) == []
+        assert store.labels() == [newer]
+        assert store.restore_labels([older]) == []
+        assert store.labels() == [newer]
+
+
+def test_restored_ratings_of_jobs_that_are_linked_now_count_once(tmp_path: Path) -> None:
+    copy = tmp_path / "labels.jsonl"
+    twins = [posting(1, title="Data Role"), posting(2, title="Data Role", location="Porto")]
+    with Store(tmp_path / "ranker.db") as store:
+        for item in twins:
+            store.label(saved(store, item), 4, T1)
+        write_backup(store, copy, T1)
+        assert len(store.labels()) == 2
+    with Store(tmp_path / "new.db") as store:
+        # The posting of another source comes first here, so both link to it.
+        saved(store, posting(9, source="lever", board="northwind", title="Data Role"))
+        for item in twins:
+            saved(store, item)
+        assert store.restore_labels(read_backup(copy)) == []
+        assert [label.replaced_by for label in store.labels(replaced=True)] == [None, 1]
+        assert [label.case for label in store.labels()] == [1]
+
+
+def linked_across_sets(store: Store) -> None:
+    """Case 1 (tune) and case 3 (test) become one job, and case 3 is replaced by case 1."""
+    saved(store, posting(1))
+    saved(store, posting(2, source="lever", board="northwind"))
+    saved(store, posting(3))
+    for row in (1, 3, 2):
+        store.label(row, 4, T1)
+    store.save(posting(1, title="Role 2"), T2)
+    store.save(posting(2, source="lever", board="northwind", url="https://example.test/n"), T2)
+    found = [(label.case, label.split, label.replaced_by) for label in store.labels(replaced=True)]
+    assert found == [(1, "dev", None), (2, "dev", None), (3, "test", 1)]
+
+
+def test_a_job_like_a_replaced_rating_goes_to_the_set_of_the_one_that_counts(
+    store: Store,
+) -> None:
+    linked_across_sets(store)
+    again = posting(4, source="lever", board="northwind", title="Role 2", location="Porto")
+    label = store.label(saved(store, again), 1, T2)
+    # It may be linked to case 1 already. Unlinked or not, it is never in the other set.
+    assert label is not None and label.split == "dev"
+    assert store.set_conflicts() == []
+
+
+def test_one_job_in_both_sets_is_found_through_a_replaced_rating(tmp_path: Path) -> None:
+    path = tmp_path / "ranker.db"
+    with Store(path) as store:
+        linked_across_sets(store)
+        # A job of another row with the text of the replaced rating.
+        other = posting(5, source="ashby", board="n", title="Unlike", description="Other.")
+        assert store.label(saved(store, other), 2, T2) is not None
+        assert store.set_conflicts() == []
+    connection = sqlite3.connect(path)
+    connection.execute(
+        "UPDATE labels SET split = 'test', match_key ="
+        " (SELECT match_key FROM labels WHERE case_no = 3) WHERE case_no = 4"
+    )
+    connection.commit()
+    connection.close()
+    with Store(path) as store:
+        assert store.set_conflicts() == [(1, 4)]
 
 
 def test_restore_writes_nothing_when_the_copy_holds_an_impossible_rating(tmp_path: Path) -> None:
@@ -578,6 +726,7 @@ def test_version_4_database_is_upgraded_and_keeps_its_rows(tmp_path: Path) -> No
     connection = sqlite3.connect(path)
     connection.execute("DROP TABLE labels")
     connection.execute("DROP TABLE outlines")
+    connection.execute("DROP TABLE IF EXISTS outline_failures")
     connection.execute("PRAGMA user_version = 4")
     connection.commit()
     connection.close()
@@ -587,7 +736,7 @@ def test_version_4_database_is_upgraded_and_keeps_its_rows(tmp_path: Path) -> No
         assert store.labels() == []
         assert store.label(row, 3, T2) is not None
     connection = sqlite3.connect(path)
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
     connection.close()
 
 
@@ -608,6 +757,7 @@ def test_version_5_database_is_upgraded_and_keeps_its_ratings(tmp_path: Path) ->
         before = store.labels(replaced=True)
     connection = sqlite3.connect(path)
     connection.execute("DROP TABLE outlines")
+    connection.execute("DROP TABLE IF EXISTS outline_failures")
     connection.execute("PRAGMA user_version = 5")
     connection.commit()
     connection.close()
@@ -616,5 +766,5 @@ def test_version_5_database_is_upgraded_and_keeps_its_ratings(tmp_path: Path) ->
         assert store.labels(replaced=True) == before
         assert store.outline_of("key") is None
     connection = sqlite3.connect(path)
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
     connection.close()
