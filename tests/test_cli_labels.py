@@ -81,8 +81,9 @@ def test_labels_restore_puts_the_ratings_back_and_names_what_it_left_out(tmp_pat
     assert code == 1
     assert lines == [
         "restored 3 of 4 ratings",
-        "Not restored, because no stored posting has the rated text: case 2."
-        " They stay in the copy.",
+        "Not restored, because no stored posting has the rated text or another rating has"
+        " the number: case 2. They stay in the copy. Collect again and repeat this command"
+        " before you rate more jobs.",
     ]
     with Store(new) as store:
         assert [(label.case, label.fit, label.split) for label in store.labels()] == [
@@ -90,9 +91,10 @@ def test_labels_restore_puts_the_ratings_back_and_names_what_it_left_out(tmp_pat
             (3, 4, "test"),
             (4, 1, "dev"),
         ]
-    # A second run changes nothing, because the database holds ratings now.
-    code, lines = run("labels-restore", str(copy), "--db", str(new))
-    assert code == 1 and "already holds ratings" in lines[0]
+    # When the missing posting is collected, a second run completes the ratings.
+    with Store(new) as store:
+        saved(store, posting(2))
+    assert run("labels-restore", str(copy), "--db", str(new)) == (0, ["restored 4 of 4 ratings"])
 
 
 def test_labels_restore_of_a_whole_copy_ends_well(tmp_path: Path) -> None:

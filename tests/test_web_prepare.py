@@ -297,12 +297,12 @@ def test_page_holds_no_inline_code_and_its_script_only_copies(db: Path) -> None:
         assert forbidden not in script.text
 
 
-def test_version_6_database_is_upgraded_and_keeps_its_rows(db: Path) -> None:
+def test_version_7_database_is_upgraded_and_keeps_its_rows(db: Path) -> None:
     decide(db, posting(1), Decision.APPLIED)
     connection = sqlite3.connect(db)
-    # Without its last table the file is what version 6 wrote.
+    # Without its last table the file is what version 7 wrote.
     connection.execute("DROP TABLE IF EXISTS drafts")
-    connection.execute("PRAGMA user_version = 6")
+    connection.execute("PRAGMA user_version = 7")
     connection.commit()
     before = list(connection.iterdump())
     connection.close()
@@ -311,7 +311,7 @@ def test_version_6_database_is_upgraded_and_keeps_its_rows(db: Path) -> None:
         assert store.draft_of(row) is None
         assert store.save_draft(row, DRAFT, NOW)
     connection = sqlite3.connect(db)
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 8
     after = list(connection.iterdump())
     connection.close()
     assert [line for line in before if line not in after] == []

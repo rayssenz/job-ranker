@@ -253,7 +253,7 @@ def labels_restore_command(
     copy: Annotated[Path, typer.Argument(help="The copy of the ratings, labels.jsonl.")],
     db: DatabaseOption = Path("data/ranker.db"),
 ) -> None:
-    """Put the ratings from a copy back into a database that holds none."""
+    """Put the ratings from a copy back into a database that lost all or some of them."""
     try:
         if not copy.is_file():
             raise ValueError(f"{copy}: not found.")
@@ -267,8 +267,9 @@ def labels_restore_command(
     if missing:
         cases = ", ".join(str(case) for case in missing)
         typer.echo(
-            "Not restored, because no stored posting has the rated text: "
-            f"{_noun_cases(len(missing))} {cases}. They stay in the copy."
+            "Not restored, because no stored posting has the rated text or another rating has"
+            f" the number: {_noun_cases(len(missing))} {cases}. They stay in the copy."
+            " Collect again and repeat this command before you rate more jobs."
         )
         raise typer.Exit(1)
 
@@ -331,7 +332,9 @@ def outline_command(
             key = view.outline_key(text)
             if key not in texts and view.text_lines(text) and store.outline_of(key) is None:
                 texts[key] = text
-        waiting = list(texts.items())
+        # Texts whose calls failed wait behind the others, so they never hold them up.
+        failures = store.outline_failures()
+        waiting = sorted(texts.items(), key=lambda item: failures.get(item[0], 0))
         if dry_run:
             noun = "text waits" if len(waiting) == 1 else "texts wait"
             typer.echo(f"{len(waiting)} {noun} for titles")
@@ -352,6 +355,7 @@ def outline_command(
                 stopped = judging.SPEND_LIMIT if reached.spend else judging.PLAN_LIMIT
                 break
             except JudgeFailure as failure:
+                store.record_outline_failure(key, utc_now())
                 failed += 1
                 row += 1
                 typer.echo(f"failed: {failure.reason}")
