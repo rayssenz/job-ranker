@@ -38,6 +38,7 @@ from jobranker.store import (
     text_digest,
 )
 from jobranker.web import view
+from jobranker.web.brief import application_brief
 
 PAGE_SIZE = 50
 RUNS_SHOWN = 10
@@ -46,6 +47,8 @@ QUERY_LIMIT = 100
 _PACKAGE = "jobranker.web"
 
 REVIEW, APPLIED, DISMISSED, RATE, RUNS = "/", "/applied", "/dismissed", "/rate", "/runs"
+# The page of one posting. It is reached from a card and is no tab of its own.
+PREPARE = "/prepare"
 _TAB_LABELS = {
     REVIEW: "To review",
     APPLIED: "Applied",
@@ -148,6 +151,10 @@ def _day(moment: datetime) -> str:
 
 def _minute(moment: datetime) -> str:
     return f"{moment.astimezone():%H:%M}"
+
+
+def _day_and_minute(moment: datetime) -> str:
+    return f"{_day(moment)} {moment.astimezone().year}, {_minute(moment)}"
 
 
 def _card(
@@ -603,6 +610,56 @@ def create_app(
         skipped.add(row)
         return RedirectResponse(RATE, status_code=303)
 
+    def prepare_page(row: int, unsaved: str | None = None) -> Response:
+        """The page of one posting. `unsaved` is a draft whose save was refused."""
+        with opened() as store:
+            stored = store.posting(row)
+            if stored is None:
+                return PlainTextResponse("This job is not stored.", 404)
+            draft = store.draft_of(row)
+            page = render(
+                "prepare.html",
+                store,
+                PREPARE,
+                count=None,
+                words="Prepare application",
+                job=stored,
+                link=view.safe_link(stored.posting.url),
+                brief=application_brief(stored.posting),
+                draft=unsaved or ("" if draft is None else draft.text),
+                saved=None if draft is None else _day_and_minute(draft.saved_at),
+                refused=unsaved is not None,
+            )
+        if unsaved is not None:
+            page.status_code = 403
+        return page
+
+    @app.get(PREPARE, response_class=HTMLResponse)
+    def prepare(posting: str = "") -> Response:
+        row = _row_id(posting)
+        if row is None:
+            return PlainTextResponse("This address names no job.", 400)
+        return prepare_page(row)
+
+    @app.post(PREPARE)
+    def save_draft(
+        posting: str = Form(""), draft: str = Form(""), token: str = Form("")
+    ) -> Response:
+        """Store the draft and nothing else. Only `/decide` marks a job as applied."""
+        row = _row_id(posting)
+        # A browser sends each line break of a text box as CR LF.
+        text = draft.replace("\r\n", "\n")
+        if not allowed(token):
+            # A page from before a restart holds an old token. Nothing is stored, and the
+            # text comes back, because it may exist nowhere else.
+            return refused() if row is None or not text.strip() else prepare_page(row, text)
+        if row is None or not text.strip():
+            return PlainTextResponse("This request names no job or holds no draft.", 400)
+        with Store(db) as store:
+            if not store.save_draft(row, text, now()):
+                return PlainTextResponse("This job is not stored.", 404)
+        return RedirectResponse(f"{PREPARE}?posting={row}", status_code=303)
+
     @app.post("/undo")
     def undo(posting: str = Form(""), token: str = Form(""), tab: str = Form("")) -> Response:
         if not allowed(token):
@@ -618,9 +675,8 @@ def create_app(
 
 
 def _run_row(summary: RunSummary) -> RunRow:
-    started = summary.started_at
     return RunRow(
-        started=f"{_day(started)} {started.astimezone().year}, {_minute(started)}",
+        started=_day_and_minute(summary.started_at),
         sources=summary.sources,
         not_collected=summary.not_collected,
         new=summary.new,

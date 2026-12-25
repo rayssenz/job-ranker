@@ -86,6 +86,7 @@
       <button class="button quiet" type="submit">Undo</button>
     </form>
     {% endif %}
+    <a class="button quiet" href="/prepare?posting={{ card.id }}">Prepare application</a>
     {% if card.link %}
     <a class="button quiet" href="{{ card.link }}" target="_blank" rel="noopener noreferrer">Open posting</a>
     {% endif %}

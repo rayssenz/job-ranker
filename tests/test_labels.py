@@ -726,6 +726,7 @@ def test_version_4_database_is_upgraded_and_keeps_its_rows(tmp_path: Path) -> No
     connection = sqlite3.connect(path)
     connection.execute("DROP TABLE labels")
     connection.execute("DROP TABLE outlines")
+    connection.execute("DROP TABLE drafts")
     connection.execute("DROP TABLE IF EXISTS outline_failures")
     connection.execute("PRAGMA user_version = 4")
     connection.commit()
@@ -736,7 +737,7 @@ def test_version_4_database_is_upgraded_and_keeps_its_rows(tmp_path: Path) -> No
         assert store.labels() == []
         assert store.label(row, 3, T2) is not None
     connection = sqlite3.connect(path)
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 8
     connection.close()
 
 
@@ -757,6 +758,7 @@ def test_version_5_database_is_upgraded_and_keeps_its_ratings(tmp_path: Path) ->
         before = store.labels(replaced=True)
     connection = sqlite3.connect(path)
     connection.execute("DROP TABLE outlines")
+    connection.execute("DROP TABLE drafts")
     connection.execute("DROP TABLE IF EXISTS outline_failures")
     connection.execute("PRAGMA user_version = 5")
     connection.commit()
@@ -766,5 +768,5 @@ def test_version_5_database_is_upgraded_and_keeps_its_ratings(tmp_path: Path) ->
         assert store.labels(replaced=True) == before
         assert store.outline_of("key") is None
     connection = sqlite3.connect(path)
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 8
     connection.close()

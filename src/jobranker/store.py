@@ -1,4 +1,4 @@
-"""SQLite storage for postings, versions, rule results, decisions, verdicts, ratings and runs."""
+"""SQLite storage for postings and all that is kept about them: decisions, ratings, drafts."""
 
 import hashlib
 import json
@@ -14,7 +14,7 @@ from typing import Self
 
 from jobranker.models import Posting, Remote, Verdict
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 _SCHEMA_V1 = """
 CREATE TABLE postings (
@@ -145,6 +145,16 @@ CREATE TABLE outline_failures (
 );
 """
 
+# The text of an application that a person saved for a posting. It is kept apart from the
+# decisions, so saving one never marks a posting as applied.
+_SCHEMA_V8 = """
+CREATE TABLE drafts (
+  posting_id INTEGER PRIMARY KEY REFERENCES postings(id),
+  text TEXT NOT NULL,
+  saved_at TEXT NOT NULL
+);
+"""
+
 # Step n brings a database from version n - 1 to version n.
 _STEPS = {
     1: _SCHEMA_V1,
@@ -154,6 +164,7 @@ _STEPS = {
     5: _SCHEMA_V5,
     6: _SCHEMA_V6,
     7: _SCHEMA_V7,
+    8: _SCHEMA_V8,
 }
 
 # A result counts only for the posting text, the profile and the rules it was computed for.
@@ -239,6 +250,14 @@ class Label:
     first_fit: int
     # The case that counts for this job, when two rated postings were linked afterwards.
     replaced_by: int | None = None
+
+
+@dataclass(frozen=True)
+class Draft:
+    """The saved text of an application for one posting."""
+
+    text: str
+    saved_at: datetime
 
 
 class TextChangedError(Exception):
@@ -511,6 +530,10 @@ class Store:
         ).fetchone()
         return None if row is None else self._stored(row)
 
+    def posting(self, row_id: int) -> StoredPosting | None:
+        row = self._db.execute("SELECT * FROM postings WHERE id = ?", (row_id,)).fetchone()
+        return None if row is None else self._stored(row)
+
     @staticmethod
     def _stored(row: sqlite3.Row) -> StoredPosting:
         return StoredPosting(
@@ -670,6 +693,29 @@ class Store:
             (decision.value,),
         ).fetchall()
         return [(self._stored(row), datetime.fromisoformat(row["decided_at"])) for row in rows]
+
+    def draft_of(self, posting_id: int) -> Draft | None:
+        """The draft of this posting, or else the newest one of a posting linked to it."""
+        row = self._db.execute(
+            f"SELECT text, saved_at FROM drafts WHERE posting_id IN ({_MEMBERS})"
+            " ORDER BY posting_id = :id DESC, saved_at DESC LIMIT 1",
+            {"id": posting_id},
+        ).fetchone()
+        return (
+            None
+            if row is None
+            else Draft(text=row["text"], saved_at=datetime.fromisoformat(row["saved_at"]))
+        )
+
+    def save_draft(self, posting_id: int, text: str, now: datetime) -> bool:
+        """Store the draft of this posting, replacing its last one. False when it is unknown."""
+        if self.posting(posting_id) is None:
+            return False
+        with self._db:
+            self._db.execute(
+                "INSERT OR REPLACE INTO drafts VALUES (?, ?, ?)", (posting_id, text, _to_text(now))
+            )
+        return True
 
     def save_verdict(
         self,
