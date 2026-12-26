@@ -1,5 +1,4 @@
-# Copy to profile.yaml in the repository root and replace the values. That file is not committed.
-# Every entry here is made up.
+# Your profile. Every entry here is made up. Replace the values with your own.
 #
 # places:        a posting in one of these places fits
 # remote.accept: remote postings can fit
@@ -19,7 +18,7 @@ levels:
 languages: [English, Portuguese]
 avoid: [gambling]
 title_words: [engineer, developer, data, machine learning]
-# Read by the judge from milestone 4 on.
+# Read by the judge. It needs at least one role or one skill.
 roles: [machine learning engineer]
 skills: [Python, SQL]
 notes: ""

@@ -1,4 +1,6 @@
+import os
 import sqlite3
+import stat
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -937,3 +939,30 @@ def test_stored_verdicts_are_given_even_when_they_no_longer_count(store: Store) 
     assert store.current_verdicts(ids, "judge-a", 1) == {}
     assert store.stored_verdicts(ids) == {id_of(store, old): make_verdict()}
     assert store.stored_verdicts([]) == {}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no permission bits")
+def test_other_accounts_cannot_read_a_new_database(tmp_path: Path) -> None:
+    before = os.umask(0o022)
+    try:
+        path = tmp_path / "user" / "data" / "ranker.db"
+        with Store(path) as store:
+            store.save(make_posting(), T1)
+            files = [path.parent.parent, path.parent, *path.parent.iterdir()]
+            assert [f.name for f in files if stat.S_IMODE(f.stat().st_mode) & 0o077] == []
+    finally:
+        os.umask(before)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need a special right on Windows")
+def test_a_link_to_a_missing_database_creates_nothing(tmp_path: Path) -> None:
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    path = tmp_path / "ranker.db"
+    path.symlink_to(disk / "ranker.db")
+    with pytest.raises(StoreError, match="link to a file that cannot be found"):
+        Store(path)
+    assert list(disk.iterdir()) == []
+    # Once the disk is back, the same link works.
+    Store(disk / "ranker.db").close()
+    Store(path).close()

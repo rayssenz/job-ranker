@@ -1,5 +1,5 @@
-# Copy to config/companies.yaml and replace the entries. That file is not committed.
-# These companies are made up.
+# The companies to collect from. These are made up and their feeds do not exist.
+# Replace them with your own.
 #
 # name:   written as the company writes it. Duplicates are matched on it.
 # feed:   greenhouse, lever, ashby or personio

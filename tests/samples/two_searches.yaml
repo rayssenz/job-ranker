@@ -1,0 +1,7 @@
+searches:
+  - keywords: machine learning engineer
+    location: Lisbon
+  - keywords: data engineer
+    location: Portugal
+    posted_within: week
+    limit: 25

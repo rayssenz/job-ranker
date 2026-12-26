@@ -58,6 +58,7 @@ def check_ready(program: str = "claude", environ: Mapping[str, str] = os.environ
     if shutil.which(program) is None:
         raise JudgeUnavailable(
             "Claude Code is not installed, or `claude` is not on the path. The judge needs it."
+            " See https://code.claude.com for how to install it."
         )
     for name in BILLED_VARIABLES:
         if environ.get(name):

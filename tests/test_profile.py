@@ -2,10 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from jobranker.profile import Profile, ProfileError, load_profile
-
-ROOT = Path(__file__).resolve().parents[1]
-EXAMPLE = ROOT / "config" / "profile.example.yaml"
+from jobranker.profile import EXAMPLE, Profile, ProfileError, load_profile
 
 
 def write(path: Path, text: str) -> Path:
@@ -31,10 +28,10 @@ def test_only_places_are_required(tmp_path: Path) -> None:
     assert profile.title_words == [] and profile.avoid == []
 
 
-def test_missing_profile_points_to_the_example(tmp_path: Path) -> None:
+def test_missing_profile_points_to_init(tmp_path: Path) -> None:
     with pytest.raises(ProfileError) as error:
         load_profile(tmp_path / "profile.yaml")
-    assert "config/profile.example.yaml" in str(error.value)
+    assert "jobrank init" in str(error.value)
 
 
 @pytest.mark.parametrize(
