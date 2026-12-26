@@ -1,7 +1,9 @@
 """SQLite storage for postings, versions, rule results, decisions, verdicts, ratings and runs."""
 
+import contextlib
 import hashlib
 import json
+import os
 import sqlite3
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
@@ -277,7 +279,11 @@ class Store:
     def __init__(self, path: Path) -> None:
         db: sqlite3.Connection | None = None
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
+            # A new database is private: only the owner gets access to it and to a new folder.
+            # SQLite gives the files it puts beside the database the same access.
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with contextlib.suppress(FileExistsError):
+                os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
             db = sqlite3.connect(path)
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys = ON")

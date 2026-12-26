@@ -104,8 +104,8 @@ DatabaseOption = Annotated[
 def init_command() -> None:
     """Create the starter files and check that Claude Code is ready. Overwrites nothing.
 
-    The files go to the current folder when Job Ranker is already used there, else to one
-    folder per user. Sends no posting and asks no model.
+    Inside a copy of the repository the files go into the copy, else to one folder per
+    user. Sends no posting and asks no model.
     """
     folder = paths.folder().absolute()
     try:

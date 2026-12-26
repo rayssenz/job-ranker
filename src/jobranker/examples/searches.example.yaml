@@ -1,14 +1,15 @@
-# The LinkedIn searches to run. They are examples. Replace them with your own.
-# They need an Apify token in the file .env, and are skipped without one.
+# The LinkedIn searches to run. Apify bills each result, so both examples are switched off.
+# To use one, remove the "# " in front of its lines and write your own values.
+# A search needs an Apify token in the file .env, and is skipped without one.
 #
 # keywords:      search words
 # location:      city, region or country
 # posted_within: day (default), week or month
 # limit:         most results to ask for, 1 to 500 (default 50)
 searches:
-  - keywords: machine learning engineer
-    location: Lisbon
-  - keywords: data engineer
-    location: Portugal
-    posted_within: week
-    limit: 25
+#   - keywords: machine learning engineer
+#     location: Lisbon
+#   - keywords: data engineer
+#     location: Portugal
+#     posted_within: week
+#     limit: 25

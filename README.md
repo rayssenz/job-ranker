@@ -17,13 +17,13 @@ jobrank init
 
 When the shell does not find `jobrank`, run `uv tool update-shell` and open a new terminal. `uv tool upgrade jobranker` fetches a newer version later.
 
-`jobrank init` creates the files below with made-up examples and prints where they are. It never overwrites a file, so it can be run again at any time.
+`jobrank init` creates the files below with made-up examples and prints where they are. Other accounts on the computer cannot read them. It never overwrites a file, so it can be run again at any time.
 
 | File | What you put in |
 | --- | --- |
 | `profile.yaml` | What you look for: places, levels, languages, roles and skills |
 | `config/companies.yaml` | The companies to collect from |
-| `config/searches.yaml` | LinkedIn searches, if you want them |
+| `config/searches.yaml` | LinkedIn searches, if you want them. The examples are switched off |
 | `.env` | An Apify token, needed for the LinkedIn searches only |
 | `data/ranker.db` | Nothing. The postings are stored here |
 
@@ -40,7 +40,7 @@ jobrank dashboard
 
 The files are in `~/.jobranker`, on Windows in `%APPDATA%\jobranker`. This is called the Job Ranker folder below.
 
-A folder that already holds Job Ranker files is used instead when a command is started from it. That is a copy of this repository, or a folder with `config/companies.yaml`, `config/searches.yaml` or `data/ranker.db`. No file is moved between the two. Options such as `--profile` and `--db` name another file for one run.
+A command started inside a copy of this repository uses the files of that copy instead. No file is moved between the two. Options such as `--profile` and `--db` name another file for one run.
 
 `uv tool uninstall jobranker` removes the program and leaves the Job Ranker folder alone.
 
@@ -52,7 +52,7 @@ uv run pytest
 uv run jobrank init
 ```
 
-In a copy, write `uv run jobrank` where this page says `jobrank`. The files are created in the copy and are ignored by git.
+In a copy, write `uv run jobrank` where this page says `jobrank`. The files are created at the top of the copy and are ignored by git.
 
 ## Collect postings
 

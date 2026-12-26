@@ -1,4 +1,6 @@
+import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -28,13 +30,13 @@ def test_outside_a_project_folder_everything_is_in_the_user_folder(
     assert not user.exists()
 
 
-@pytest.mark.parametrize(
-    "marker",
-    ["src/jobranker/cli.py", "config/companies.yaml", "config/searches.yaml", "data/ranker.db"],
-)
-def test_inside_a_project_folder_the_paths_stay_as_they_were(elsewhere: Path, marker: str) -> None:
-    (elsewhere / marker).parent.mkdir(parents=True)
-    (elsewhere / marker).touch()
+def make_copy(folder: Path) -> None:
+    (folder / "src" / "jobranker").mkdir(parents=True)
+    (folder / "src" / "jobranker" / "cli.py").touch()
+
+
+def test_inside_a_copy_of_the_repository_the_paths_stay_as_they_were(elsewhere: Path) -> None:
+    make_copy(elsewhere)
     assert paths.profile() == Path("profile.yaml")
     assert paths.companies() == Path("config/companies.yaml")
     assert paths.searches() == Path("config/searches.yaml")
@@ -42,10 +44,45 @@ def test_inside_a_project_folder_the_paths_stay_as_they_were(elsewhere: Path, ma
     assert paths.database() == Path("data/ranker.db")
 
 
-def test_a_profile_of_another_program_does_not_make_a_project_folder(
-    tmp_path: Path, elsewhere: Path
+def test_a_subfolder_of_a_copy_uses_the_copy(
+    elsewhere: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (elsewhere / "profile.yaml").write_text("theme: dark\n")
+    make_copy(elsewhere)
+    below = elsewhere / "docs" / "specs"
+    below.mkdir(parents=True)
+    monkeypatch.chdir(below)
+    assert paths.folder() == elsewhere
+
+
+@pytest.mark.parametrize(
+    "name", ["profile.yaml", "config/companies.yaml", "config/searches.yaml", "data/ranker.db"]
+)
+def test_files_with_common_names_do_not_make_a_folder_ours(
+    tmp_path: Path, elsewhere: Path, name: str
+) -> None:
+    (elsewhere / name).parent.mkdir(exist_ok=True)
+    (elsewhere / name).touch()
+    assert paths.folder() == tmp_path / "user"
+
+
+def test_a_folder_that_cannot_be_read_is_not_a_copy(
+    tmp_path: Path, elsewhere: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Path.is_file raises here on Python 3.12 and 3.13. Root can read every folder, so the
+    # refusal is simulated.
+    real = os.stat
+
+    def refuse(path: Any, *args: Any, **options: Any) -> os.stat_result:
+        if str(path).endswith("cli.py"):
+            raise PermissionError(13, "Permission denied")
+        return real(path, *args, **options)
+
+    monkeypatch.setattr(os, "stat", refuse)
+    assert paths.folder() == tmp_path / "user"
+
+
+def test_a_current_folder_that_is_gone_is_not_a_copy(tmp_path: Path, elsewhere: Path) -> None:
+    elsewhere.rmdir()
     assert paths.folder() == tmp_path / "user"
 
 

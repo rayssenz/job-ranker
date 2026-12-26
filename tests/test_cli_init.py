@@ -5,9 +5,10 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 from support import routes
+from test_paths import make_copy
 from typer.testing import CliRunner
 
-from jobranker import cli, paths
+from jobranker import cli, paths, setup
 from jobranker.cli import app
 from jobranker.config import load_companies, load_searches, read_token
 from jobranker.judge.base import JudgeUnavailable
@@ -38,7 +39,7 @@ def test_init_creates_files_that_every_command_can_read(user: Path) -> None:
         assert f"created {name}" in result.output
     assert load_profile(user / "profile.yaml").places
     assert load_companies(user / "config" / "companies.yaml")
-    assert load_searches(user / "config" / "searches.yaml")
+    assert load_searches(user / "config" / "searches.yaml") == []
     assert read_token({}, user / ".env") is None
     with Store(user / "data" / "ranker.db") as store:
         assert store.count() == 0
@@ -47,9 +48,62 @@ def test_init_creates_files_that_every_command_can_read(user: Path) -> None:
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows has no permission bits")
-def test_only_the_owner_can_open_a_new_folder(user: Path) -> None:
+@pytest.mark.parametrize("existed", [False, True])
+def test_other_accounts_cannot_read_the_folder(user: Path, existed: bool) -> None:
+    if existed:
+        (user / "config").mkdir(parents=True)
+        (user / "profile.yaml").write_text("places: [Porto]\n")
+        user.chmod(0o755)
     runner.invoke(app, ["init"])
     assert stat.S_IMODE(user.stat().st_mode) == 0o700
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no permission bits")
+def test_in_a_copy_only_the_new_files_are_closed_to_others(user: Path) -> None:
+    copy = Path.cwd()
+    make_copy(copy)
+    copy.chmod(0o755)
+    runner.invoke(app, ["init"])
+    assert stat.S_IMODE(copy.stat().st_mode) == 0o755
+    for name in CREATED:
+        assert stat.S_IMODE((copy / name).stat().st_mode) == 0o600
+    assert stat.S_IMODE((copy / "data" / "ranker.db").stat().st_mode) & 0o077 == 0
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need a special right on Windows")
+def test_init_leaves_a_database_on_a_missing_disk_alone(user: Path, tmp_path: Path) -> None:
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    (user / "data").mkdir(parents=True)
+    (user / "data" / "ranker.db").symlink_to(disk / "ranker.db")
+    result = runner.invoke(app, ["init"])
+    assert result.exit_code == 0
+    assert "kept    data/ranker.db" in result.output
+    assert list(disk.iterdir()) == []
+
+
+def test_a_file_that_could_not_be_written_is_created_the_next_time(
+    user: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(descriptor: int, data: bytes) -> int:
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(setup, "_write", full)
+        assert runner.invoke(app, ["init"]).exit_code == 1
+    assert not (user / "profile.yaml").exists()
+    result = runner.invoke(app, ["init"])
+    assert "created profile.yaml" in result.output
+    assert load_profile(user / "profile.yaml").places
+
+
+def test_init_starts_no_paid_search(user: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    recorder = routes()
+    monkeypatch.setattr(cli, "make_client", lambda: recorder.client)
+    monkeypatch.setenv("APIFY_TOKEN", "made-up-token")
+    runner.invoke(app, ["init"])
+    assert runner.invoke(app, ["collect"]).exit_code == 0
+    assert "api.apify.com" not in {request.url.host for request in recorder.requests}
 
 
 def test_init_never_overwrites_a_file(user: Path) -> None:
@@ -73,7 +127,8 @@ def test_init_never_overwrites_a_file(user: Path) -> None:
     assert "kept    config/searches.yaml" in result.output
 
 
-def test_init_in_a_project_folder_fills_that_folder(user: Path) -> None:
+def test_init_in_a_copy_of_the_repository_fills_the_copy(user: Path) -> None:
+    make_copy(Path.cwd())
     Path("config").mkdir()
     Path("config/companies.yaml").write_text("companies: []\n")
     result = runner.invoke(app, ["init"])

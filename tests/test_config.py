@@ -19,8 +19,16 @@ def test_loads_example_companies() -> None:
     assert all(c.region == "global" for c in companies if c.feed != "lever")
 
 
-def test_loads_example_searches() -> None:
-    searches = load_searches(EXAMPLES / "searches.example.yaml")
+def test_example_searches_are_switched_off() -> None:
+    # Each search is billed, so none may run before the person has written it.
+    assert load_searches(EXAMPLES / "searches.example.yaml") == []
+
+
+def test_example_searches_work_without_the_comment_marks(tmp_path: Path) -> None:
+    text = (EXAMPLES / "searches.example.yaml").read_text(encoding="utf-8")
+    head, entries = text.split("searches:\n")
+    path = write(tmp_path / "searches.yaml", "searches:\n" + entries.replace("# ", ""))
+    searches = load_searches(path)
     assert len(searches) == 2
     assert searches[0].posted_within == "day"
     assert searches[0].limit == 50

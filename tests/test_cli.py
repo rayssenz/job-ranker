@@ -16,7 +16,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from rich.console import Console
-from support import TOKEN, Recorder, routes
+from support import SAMPLES, TOKEN, Recorder, routes
 from typer.testing import CliRunner
 
 from jobranker import cli
@@ -104,7 +104,7 @@ def test_collect_reads_searches_and_token_from_env_file(
     env_file = tmp_path / ".env"
     env_file.write_text(f"APIFY_TOKEN={TOKEN}\n")
     args = collect_args(tmp_path, "--max-results", "60")
-    args[args.index("--searches") + 1] = str(EXAMPLES / "searches.example.yaml")
+    args[args.index("--searches") + 1] = str(SAMPLES / "two_searches.yaml")
     args[args.index("--env-file") + 1] = str(env_file)
     result = runner.invoke(app, args)
     assert result.exit_code == 0
@@ -163,7 +163,7 @@ def test_collect_exits_one_with_only_searches_and_no_token(
     use_routes(monkeypatch, recorder)
     args = collect_args(tmp_path)
     args[args.index("--companies") + 1] = str(tmp_path / "no-companies.yaml")
-    args[args.index("--searches") + 1] = str(EXAMPLES / "searches.example.yaml")
+    args[args.index("--searches") + 1] = str(SAMPLES / "two_searches.yaml")
     result = runner.invoke(app, args)
     assert result.exit_code == 1
     assert result.output.count("skipped: APIFY_TOKEN is not set") == 2
@@ -248,7 +248,7 @@ def searches_args(tmp_path: Path, *extra: str) -> list[str]:
     env_file = tmp_path / ".env"
     env_file.write_text(f"APIFY_TOKEN={TOKEN}\n")
     args = collect_args(tmp_path, *extra)
-    args[args.index("--searches") + 1] = str(EXAMPLES / "searches.example.yaml")
+    args[args.index("--searches") + 1] = str(SAMPLES / "two_searches.yaml")
     args[args.index("--env-file") + 1] = str(env_file)
     return args
 
