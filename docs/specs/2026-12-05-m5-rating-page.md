@@ -64,11 +64,11 @@ A skipped posting is stored nowhere. It is set aside until the dashboard is star
 
 ## Storage
 
-The schema version rises from 4 to 7. The new table `labels` holds the ratings, and `outlines` and `outline_failures` hold the section titles that a small model names. A database of version 4, 5 or 6 is upgraded in place when it is opened, as in decision record 0008, and keeps every row.
+The schema version rises from 4 to 7. The new table `labels` holds the ratings, and `outlines` holds which lines of a text a small model named as section titles, and `outline_failures` counts the calls for them that failed. A database of version 4, 5 or 6 is upgraded in place when it is opened, as in decision record 0008, and keeps every row.
 
 After each rating, all ratings are written to `labels.jsonl` in the folder of the database, one JSON object per line. The file is written whole and then moved into place. It is a second copy of work done by hand, and it is not committed.
 
-A rating is never removed, and its number and text never change. When the file holds a rating that the database does not, the database was lost or replaced. The file is then kept under a name with the time in it, and a new file is started. Reading ratings back from the file into a database is not part of this milestone.
+A rating is never removed, and its number and text never change. When the file holds a rating that the database does not, the database was lost or replaced. The file is then kept under a name with the time in it, and a new file is started. `jobrank labels-restore` puts the ratings from a copy back into a database that lost them. A rating is put back only when a posting with exactly the rated text is stored.
 
 A rating takes the write lock of the database before it reads, so two requests for one job at the same moment give one rating. The file is written under the same lock, one request at a time.
 
