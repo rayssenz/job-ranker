@@ -1,6 +1,6 @@
 # Points per criterion
 
-Status: scale, criteria and weights wait for the owner
+Status: approved on 2026-12-26
 
 ## Problem
 

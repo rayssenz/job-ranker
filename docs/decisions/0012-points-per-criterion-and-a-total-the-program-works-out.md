@@ -1,6 +1,6 @@
 # The judge gives points per criterion and the program works out the total
 
-Status: proposed
+Status: accepted
 Date: 2026-12-26
 
 ## Context
