@@ -3,8 +3,7 @@ from pathlib import Path
 import pytest
 
 from jobranker.config import ConfigError, load_companies, load_searches, read_token
-
-ROOT = Path(__file__).resolve().parents[1]
+from jobranker.paths import EXAMPLES
 
 
 def write(path: Path, text: str) -> Path:
@@ -13,7 +12,7 @@ def write(path: Path, text: str) -> Path:
 
 
 def test_loads_example_companies() -> None:
-    companies = load_companies(ROOT / "config" / "companies.example.yaml")
+    companies = load_companies(EXAMPLES / "companies.example.yaml")
     assert sorted(c.feed for c in companies) == ["ashby", "greenhouse", "lever", "personio"]
     lever = next(c for c in companies if c.feed == "lever")
     assert lever.region == "eu"
@@ -21,7 +20,7 @@ def test_loads_example_companies() -> None:
 
 
 def test_loads_example_searches() -> None:
-    searches = load_searches(ROOT / "config" / "searches.example.yaml")
+    searches = load_searches(EXAMPLES / "searches.example.yaml")
     assert len(searches) == 2
     assert searches[0].posted_within == "day"
     assert searches[0].limit == 50

@@ -8,8 +8,10 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 from jobranker.config import Text
+from jobranker.paths import EXAMPLES
 
-EXAMPLE = "config/profile.example.yaml"
+# Part of the package, so the messages name a file that an installed copy has too.
+EXAMPLE = EXAMPLES / "profile.example.yaml"
 # The fields the rules read. A change in any other field leaves the rule results valid.
 _RULE_FIELDS = frozenset({"places", "remote", "levels", "languages", "avoid", "title_words"})
 _JUDGE_FIELDS = frozenset({"roles", "skills", "notes", "languages", "levels"})
@@ -66,7 +68,7 @@ class Profile(BaseModel):
 def load_profile(path: Path) -> Profile:
     """Read the profile, or raise `ProfileError` with a message that is safe to print."""
     if not path.exists():
-        raise ProfileError(f"{path}: not found. Copy {EXAMPLE} to {path} and fill it in.")
+        raise ProfileError(f"{path}: not found. Run `jobrank init`, then fill in the profile.")
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeDecodeError) as error:

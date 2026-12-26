@@ -25,7 +25,8 @@ from jobranker.judge.base import Answer, JudgeFailure, JudgeUnavailable, LimitRe
 from jobranker.judge.claude_code import DEFAULT_MODEL, ClaudeCodeJudge
 from jobranker.judge.fake import FakeJudge
 from jobranker.models import Posting
-from jobranker.profile import load_profile
+from jobranker.paths import EXAMPLES
+from jobranker.profile import EXAMPLE, load_profile
 from jobranker.rules import RULES_VERSION
 from jobranker.store import Store
 from jobranker.web.app import create_app
@@ -59,14 +60,11 @@ def test_installed_jobrank_command_prints_version() -> None:
     assert result.stdout.strip() == f"jobrank {version('jobranker')}"
 
 
-CONFIG = Path(__file__).resolve().parents[1] / "config"
-
-
 def collect_args(tmp_path: Path, *extra: str) -> list[str]:
     return [
         "collect",
         "--companies",
-        str(CONFIG / "companies.example.yaml"),
+        str(EXAMPLES / "companies.example.yaml"),
         "--searches",
         str(tmp_path / "no-searches.yaml"),
         "--db",
@@ -106,7 +104,7 @@ def test_collect_reads_searches_and_token_from_env_file(
     env_file = tmp_path / ".env"
     env_file.write_text(f"APIFY_TOKEN={TOKEN}\n")
     args = collect_args(tmp_path, "--max-results", "60")
-    args[args.index("--searches") + 1] = str(CONFIG / "searches.example.yaml")
+    args[args.index("--searches") + 1] = str(EXAMPLES / "searches.example.yaml")
     args[args.index("--env-file") + 1] = str(env_file)
     result = runner.invoke(app, args)
     assert result.exit_code == 0
@@ -117,7 +115,7 @@ def test_collect_reads_searches_and_token_from_env_file(
     assert [r.headers["Authorization"] for r in apify] == [f"Bearer {TOKEN}"] * 2
 
 
-def test_collect_without_configuration_points_to_examples(
+def test_collect_without_configuration_points_to_init(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     recorder = routes()
@@ -126,8 +124,8 @@ def test_collect_without_configuration_points_to_examples(
     args[args.index("--companies") + 1] = str(tmp_path / "no-companies.yaml")
     result = runner.invoke(app, args)
     assert result.exit_code == 1
-    assert "config/companies.example.yaml" in result.output
-    assert "config/searches.example.yaml" in result.output
+    assert "no-companies.yaml" in result.output and "no-searches.yaml" in result.output
+    assert "jobrank init" in result.output
     assert recorder.requests == []
     assert not (tmp_path / "data").exists()
 
@@ -165,7 +163,7 @@ def test_collect_exits_one_with_only_searches_and_no_token(
     use_routes(monkeypatch, recorder)
     args = collect_args(tmp_path)
     args[args.index("--companies") + 1] = str(tmp_path / "no-companies.yaml")
-    args[args.index("--searches") + 1] = str(CONFIG / "searches.example.yaml")
+    args[args.index("--searches") + 1] = str(EXAMPLES / "searches.example.yaml")
     result = runner.invoke(app, args)
     assert result.exit_code == 1
     assert result.output.count("skipped: APIFY_TOKEN is not set") == 2
@@ -250,7 +248,7 @@ def searches_args(tmp_path: Path, *extra: str) -> list[str]:
     env_file = tmp_path / ".env"
     env_file.write_text(f"APIFY_TOKEN={TOKEN}\n")
     args = collect_args(tmp_path, *extra)
-    args[args.index("--searches") + 1] = str(CONFIG / "searches.example.yaml")
+    args[args.index("--searches") + 1] = str(EXAMPLES / "searches.example.yaml")
     args[args.index("--env-file") + 1] = str(env_file)
     return args
 
@@ -450,7 +448,7 @@ def test_missing_or_wrong_profile_stops_with_a_short_message(
     profile.unlink()
     result = runner.invoke(app, [command, "--db", str(database), "--profile", str(profile)])
     assert result.exit_code == 1
-    assert "config/profile.example.yaml" in result.output
+    assert "jobrank init" in result.output
     profile.write_text("places: Lisbon-secret\n")
     result = runner.invoke(app, [command, "--db", str(database), "--profile", str(profile)])
     assert result.exit_code == 1
@@ -599,7 +597,7 @@ def test_dashboard_stops_when_the_profile_is_missing(
     profile.unlink()
     result = runner.invoke(app, ["dashboard", "--db", str(database), "--profile", str(profile)])
     assert result.exit_code == 1
-    assert "config/profile.example.yaml" in result.output
+    assert "jobrank init" in result.output
     assert "Traceback" not in result.output
     assert served.apps == [] and served.opened == []
 
@@ -904,7 +902,7 @@ def test_judge_needs_a_profile_and_an_existing_database(
     assert not missing.parent.exists()
     code, lines = judge_command(database, tmp_path / "none.yaml")
     assert code == 1
-    assert "profile.example.yaml" in " ".join(lines)
+    assert "jobrank init" in " ".join(lines)
     assert asked == []
 
 
@@ -925,7 +923,7 @@ def test_judge_refuses_a_profile_without_roles_and_skills_before_any_call(
     code, lines = judge_command(database, profile)
     assert code == 1
     assert "roles" in lines[0] and "skills" in lines[0]
-    assert "config/profile.example.yaml" in lines[0]
+    assert str(EXAMPLE) in lines[0] and EXAMPLE.is_file()
     assert asked == []
     assert verdict_rows(database) == 0
     profile.write_text(PROFILE_TEXT + "roles: [data engineer]\n")

@@ -1,28 +1,66 @@
 # job-ranker
 
-A command-line program that collects new job postings from public company job feeds and from one job search source, drops the ones that cannot fit a profile, has Claude judge the rest, and sends a short list to Telegram. It measures its own ranking against a set of hand-marked postings, and CI fails when that measurement drops.
+A command-line program that collects new job postings from public company job feeds and from one job search source, drops the ones that cannot fit a profile, has Claude judge the rest, and shows them as cards in the browser. Everything it stores stays on your machine. What the judge reads goes to the model provider, as described under [Judge postings](#judge-postings).
 
 ## Status
 
 Milestone 1 is done: `jobrank collect` fetches postings from Greenhouse, Lever and Ashby company feeds (Personio was added later) and from a LinkedIn search, and stores them in a local SQLite file. Milestone 2 is done: `jobrank rules` drops the postings that cannot fit a private profile, and `jobrank list` prints the rest. Milestone 3 is done: `jobrank dashboard` shows the postings that passed as cards in the browser, with a decision per posting. Milestone 4 is done: `jobrank judge` has Claude say yes or no to each posting that passed, with reasons. Milestone 5 adds the page **Rate** to the dashboard, where postings are rated by hand from 1 to 5. These ratings are what the judge will be measured against. How good the judge is has not been measured yet.
 
-## Quick start
+## Install
+
+You need a terminal, [git](https://git-scm.com) and [uv](https://docs.astral.sh/uv/getting-started/installation/). uv fetches a fitting Python when there is none.
+
+```bash
+uv tool install git+https://github.com/rayssenz/job-ranker
+jobrank init
+```
+
+When the shell does not find `jobrank`, run `uv tool update-shell` and open a new terminal. `uv tool upgrade jobranker` fetches a newer version later.
+
+`jobrank init` creates the files below with made-up examples and prints where they are. It never overwrites a file, so it can be run again at any time.
+
+| File | What you put in |
+| --- | --- |
+| `profile.yaml` | What you look for: places, levels, languages, roles and skills |
+| `config/companies.yaml` | The companies to collect from |
+| `config/searches.yaml` | LinkedIn searches, if you want them |
+| `.env` | An Apify token, needed for the LinkedIn searches only |
+| `data/ranker.db` | Nothing. The postings are stored here |
+
+It also checks that [Claude Code](https://code.claude.com) is installed and signed in with a Claude plan. Only `jobrank judge` and `jobrank outline` need that. Job Ranker has no login of its own and never sees your password or token: you sign in inside Claude Code, with your own account.
+
+Then edit the files and run:
+
+```bash
+jobrank collect
+jobrank dashboard
+```
+
+### Where the files are
+
+The files are in `~/.jobranker`, on Windows in `%APPDATA%\jobranker`. This is called the Job Ranker folder below.
+
+A folder that already holds Job Ranker files is used instead when a command is started from it. That is a copy of this repository, or a folder with `config/companies.yaml`, `config/searches.yaml` or `data/ranker.db`. No file is moved between the two. Options such as `--profile` and `--db` name another file for one run.
+
+`uv tool uninstall jobranker` removes the program and leaves the Job Ranker folder alone.
+
+### Run from a copy of the repository
 
 ```bash
 uv sync
 uv run pytest
+uv run jobrank init
 ```
+
+In a copy, write `uv run jobrank` where this page says `jobrank`. The files are created in the copy and are ignored by git.
 
 ## Collect postings
 
 ```bash
-cp config/companies.example.yaml config/companies.yaml
-cp config/searches.example.yaml config/searches.yaml
-cp .env.example .env
-uv run jobrank collect
+jobrank collect
 ```
 
-Edit the two copied files first. The example entries are made up and their feeds do not exist. Either file can be left out.
+Edit `config/companies.yaml` and `config/searches.yaml` first. The example companies are made up and their feeds do not exist. Either file can be left out.
 
 - `config/companies.yaml` lists companies with their feed type and board name. These feeds are public and need no key.
 - `config/searches.yaml` lists LinkedIn searches by words and place. They run through an [Apify](https://apify.com) actor and need an Apify token in `.env` as `APIFY_TOKEN`. Without a token the searches are skipped.
@@ -31,18 +69,16 @@ In a terminal the command shows each source as it finishes, a bar with the numbe
 
 Apify bills each search result. A run asks for at most 200 results in total (`--max-results`), and every request carries a cost cap.
 
-The command prints one line per company and per search: how many postings it fetched and how many of them are new, changed or duplicates. Postings are stored in `data/ranker.db`. The two configuration files, `.env` and `data/` are ignored by git.
-
+The command prints one line per company and per search: how many postings it fetched and how many of them are new, changed or duplicates. Postings are stored in `data/ranker.db`.
 
 ## Filter postings
 
 ```bash
-cp config/profile.example.yaml profile.yaml
-uv run jobrank rules
-uv run jobrank list
+jobrank rules
+jobrank list
 ```
 
-Edit `profile.yaml` first. It says which places, level words and languages fit, which words to avoid, and which words a title must hold. The file is not committed.
+Edit `profile.yaml` first. It says which places, level words and languages fit, which words to avoid, and which words a title must hold.
 
 - `jobrank rules` checks every stored posting against the profile and prints how many postings each rule dropped. A posting is dropped only when the mismatch is certain. A posting is checked again only when it or the profile changed.
 - `jobrank list` prints the postings that passed, newest first. `--days 7` limits the list to the last week and `--limit` sets its length.
@@ -52,11 +88,11 @@ Neither command sends a request.
 ## Judge postings
 
 ```bash
-uv run jobrank judge --dry-run
-uv run jobrank judge
+jobrank judge --dry-run
+jobrank judge
 ```
 
-The command has Claude read each posting that passed the rules and answer yes or no, with one to three short reasons and the requirements the profile covers and lacks. It needs [Claude Code](https://code.claude.com) installed and signed in with a Claude plan. Add `roles`, `skills` and `notes` to `profile.yaml` first, as in the example file.
+The command has Claude read each posting that passed the rules and answer yes or no, with one to three short reasons and the requirements the profile covers and lacks. It needs [Claude Code](https://code.claude.com) installed and signed in with a Claude plan. Add `roles`, `skills` and `notes` to `profile.yaml` first. The file that `jobrank init` creates shows how.
 
 - `--dry-run` prints how many postings wait and judges nothing.
 - One run judges at most 40 postings, newest first (`--limit`). A larger backlog takes several runs.
@@ -79,7 +115,7 @@ With usage credits off, a reached plan limit stops the run and the next run cont
 ## Review postings in the browser
 
 ```bash
-uv run jobrank dashboard
+jobrank dashboard
 ```
 
 The command applies the rules, starts a small web application on `http://127.0.0.1:8765` and opens it in the browser. Ctrl+C stops it. Postings collected while it runs show up after a reload.
@@ -87,7 +123,7 @@ The command applies the rules, starts a small web application on `http://127.0.0
 - **To review** shows the postings that passed the rules as cards, newest first. "Applied" and "Not for me" move a posting to its own tab, so the list gets shorter. A switch keeps student and junior titles only, and a search field looks in title, company and place.
 - A card that was judged shows "Fits" or "Does not fit" with the reasons. The switch "Only yes" keeps the yes cards, with the fewest missing requirements first. It is off at the start, so a posting with a no is still shown. The dashboard reads `profile.yaml` once, at its start. After a change of the profile, start it again, or the cards say "Not judged yet".
 - **Applied** and **Not for me** show what was decided, each with "Undo".
-- **Rate** shows one posting at a time with its full text and takes a rating from 1 (no fit) to 5 (great). The keys `1` to `5` rate, `S` skips and `B` opens the last rating again. The page hides what the judge said and what was decided, so a rating is not copied from either. Every rating is stored in the database and copied to `labels.jsonl` beside it. The text of a job is shown in sections and paragraphs. `jobrank outline` has a small model name the lines that are section titles in the next jobs to rate. It sends the start of each line and no profile, the model answers with line numbers, and the text itself is never rewritten. Without it the titles are guessed from the shape of the lines. `jobrank labels` prints how many jobs are rated per value and per set, and fails when one job is in both sets. `jobrank labels-restore data/labels.jsonl` puts the ratings from the copy back into a database that lost them. When some jobs are not collected yet, it can be run again later for the rest.
+- **Rate** shows one posting at a time with its full text and takes a rating from 1 (no fit) to 5 (great). The keys `1` to `5` rate, `S` skips and `B` opens the last rating again. The page hides what the judge said and what was decided, so a rating is not copied from either. Every rating is stored in the database and copied to `labels.jsonl` beside it. The text of a job is shown in sections and paragraphs. `jobrank outline` has a small model name the lines that are section titles in the next jobs to rate. It sends the start of each line and no profile, the model answers with line numbers, and the text itself is never rewritten. Without it the titles are guessed from the shape of the lines. `jobrank labels` prints how many jobs are rated per value and per set, and fails when one job is in both sets. `jobrank labels-restore`, followed by the path of that copy, puts the ratings from the copy back into a database that lost them. When some jobs are not collected yet, it can be run again later for the rest.
 - **Runs** shows the last ten collection runs and the sources that the latest one did not collect.
 
 The page has a playful look with motion: cards pop in, a card that is new today has eyes that follow the pointer, and "Applied" slaps a sticker on the card. With reduced motion set in the system, nothing moves.
@@ -113,4 +149,4 @@ Built with AI assistance. Specs and tests come before code, and the design decis
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). This is an independent project. It is not made, endorsed or supported by Anthropic.

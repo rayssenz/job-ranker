@@ -16,7 +16,7 @@ import uvicorn
 from fastapi import FastAPI
 from rich.console import Console
 
-from jobranker import judging, outlining
+from jobranker import judging, outlining, paths
 from jobranker.collect import DEFAULT_MAX_RESULTS, collect, utc_now
 from jobranker.config import ConfigError, load_companies, load_searches, read_token
 from jobranker.display import RunDisplay, summary
@@ -28,6 +28,7 @@ from jobranker.outlining import ClaudeCodeOutliner, Outliner
 from jobranker.profile import EXAMPLE, Profile, ProfileError, load_profile
 from jobranker.rules import RULES_VERSION, Reason
 from jobranker.screening import apply_rules
+from jobranker.setup import create_files
 from jobranker.sources import linkedin
 from jobranker.store import FITS, Store, StoredPosting, StoreError
 from jobranker.web import view
@@ -35,8 +36,8 @@ from jobranker.web.app import create_app
 
 FEED_TIMEOUT_SECONDS = 20.0
 NO_CONFIGURATION = (
-    "No configuration found. Copy config/companies.example.yaml to config/companies.yaml"
-    " or config/searches.example.yaml to config/searches.yaml."
+    "No company in {companies} and no search in {searches}."
+    " Run `jobrank init` to create the files that are missing, then edit them."
 )
 
 # Local variables are kept out of tracebacks because one of them can be a token.
@@ -80,20 +81,79 @@ def make_console() -> Console:
     return Console()
 
 
+# The defaults are looked up when a command runs, because they depend on the current folder.
+ProfileOption = Annotated[
+    Path,
+    typer.Option(
+        help="Private profile.",
+        default_factory=paths.profile,
+        show_default="profile.yaml in the Job Ranker folder",
+    ),
+]
+DatabaseOption = Annotated[
+    Path,
+    typer.Option(
+        help="SQLite file the postings are stored in.",
+        default_factory=paths.database,
+        show_default="data/ranker.db in the Job Ranker folder",
+    ),
+]
+
+
+@app.command("init")
+def init_command() -> None:
+    """Create the starter files and check that Claude Code is ready. Overwrites nothing.
+
+    The files go to the current folder when Job Ranker is already used there, else to one
+    folder per user. Sends no posting and asks no model.
+    """
+    folder = paths.folder().absolute()
+    try:
+        created = create_files(folder)
+    except (OSError, StoreError) as error:
+        reason = str(error) if isinstance(error, StoreError) else type(error).__name__
+        typer.echo(f"{folder} cannot be set up ({reason}).", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"Job Ranker folder: {folder}")
+    for name, new in created.items():
+        typer.echo(f"  {'created' if new else 'kept   '} {name}")
+    try:
+        check_ready()
+    except JudgeUnavailable as error:
+        typer.echo(f"Claude Code is not ready. {error}")
+        typer.echo("Only `jobrank judge` and `jobrank outline` need it. The rest works without.")
+    else:
+        typer.echo("Claude Code is ready and signed in with a Claude plan.")
+    typer.echo("Next: put your own values into the files above, then run `jobrank collect`.")
+
+
 @app.command("collect")
 def collect_command(
-    companies: Annotated[Path, typer.Option(help="Company list. Not committed.")] = Path(
-        "config/companies.yaml"
-    ),
-    searches: Annotated[Path, typer.Option(help="Search list. Not committed.")] = Path(
-        "config/searches.yaml"
-    ),
-    db: Annotated[Path, typer.Option(help="SQLite file to store postings in.")] = Path(
-        "data/ranker.db"
-    ),
+    companies: Annotated[
+        Path,
+        typer.Option(
+            help="Company list.",
+            default_factory=paths.companies,
+            show_default="config/companies.yaml in the Job Ranker folder",
+        ),
+    ],
+    searches: Annotated[
+        Path,
+        typer.Option(
+            help="Search list.",
+            default_factory=paths.searches,
+            show_default="config/searches.yaml in the Job Ranker folder",
+        ),
+    ],
+    db: DatabaseOption,
     env_file: Annotated[
-        Path, typer.Option(help="File to read APIFY_TOKEN from when it is not in the environment.")
-    ] = Path(".env"),
+        Path,
+        typer.Option(
+            help="File to read APIFY_TOKEN from when it is not in the environment.",
+            default_factory=paths.env_file,
+            show_default=".env in the Job Ranker folder",
+        ),
+    ],
     max_results: Annotated[
         int, typer.Option(min=1, help="Most search results to ask for in one run. Each is billed.")
     ] = DEFAULT_MAX_RESULTS,
@@ -113,7 +173,7 @@ def collect_command(
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from None
     if not company_list and not search_list:
-        typer.echo(NO_CONFIGURATION, err=True)
+        typer.echo(NO_CONFIGURATION.format(companies=companies, searches=searches), err=True)
         raise typer.Exit(1)
 
     try:
@@ -143,8 +203,6 @@ def collect_command(
         raise typer.Exit(1)
 
 
-ProfileOption = Annotated[Path, typer.Option(help="Private profile. Not committed.")]
-DatabaseOption = Annotated[Path, typer.Option(help="SQLite file the postings are stored in.")]
 NO_RESULTS = "No rule results for this profile. Run `jobrank rules` first."
 NO_POSTINGS = "No postings are stored. Run `jobrank collect` first."
 NOTHING_PASSED = "No posting passed the rules."
@@ -167,8 +225,8 @@ def _open(profile: Path, db: Path) -> tuple[Profile, Store]:
 
 @app.command("rules")
 def rules_command(
-    profile: ProfileOption = Path("profile.yaml"),
-    db: DatabaseOption = Path("data/ranker.db"),
+    profile: ProfileOption,
+    db: DatabaseOption,
 ) -> None:
     """Drop the stored postings that cannot fit the profile. Sends no request."""
     loaded, store = _open(profile, db)
@@ -183,8 +241,8 @@ def rules_command(
 
 @app.command("list")
 def list_command(
-    profile: ProfileOption = Path("profile.yaml"),
-    db: DatabaseOption = Path("data/ranker.db"),
+    profile: ProfileOption,
+    db: DatabaseOption,
     days: Annotated[
         int | None,
         typer.Option(min=1, max=MAX_DAYS, help="Only postings first seen in the last N days."),
@@ -225,7 +283,7 @@ def _open_store(db: Path) -> Store:
 
 
 @app.command("labels")
-def labels_command(db: DatabaseOption = Path("data/ranker.db")) -> None:
+def labels_command(db: DatabaseOption) -> None:
     """Count the ratings given by hand and check that no job is in both sets."""
     # Both are read under the lock, so a rating given at this moment cannot fall between them.
     with _open_store(db) as store, store.locked():
@@ -251,7 +309,7 @@ def labels_command(db: DatabaseOption = Path("data/ranker.db")) -> None:
 @app.command("labels-restore")
 def labels_restore_command(
     copy: Annotated[Path, typer.Argument(help="The copy of the ratings, labels.jsonl.")],
-    db: DatabaseOption = Path("data/ranker.db"),
+    db: DatabaseOption,
 ) -> None:
     """Put the ratings from a copy back into a database that lost all or some of them."""
     try:
@@ -306,8 +364,8 @@ DEFAULT_OUTLINE_LIMIT = 10
 
 @app.command("outline")
 def outline_command(
-    profile: ProfileOption = Path("profile.yaml"),
-    db: DatabaseOption = Path("data/ranker.db"),
+    profile: ProfileOption,
+    db: DatabaseOption,
     limit: Annotated[
         int, typer.Option(min=1, help="Most texts to send in this run.")
     ] = DEFAULT_OUTLINE_LIMIT,
@@ -402,8 +460,8 @@ def _report(stored: StoredPosting, outcome: Verdict | JudgeFailure) -> None:
 
 @app.command("judge")
 def judge_command(
-    profile: ProfileOption = Path("profile.yaml"),
-    db: DatabaseOption = Path("data/ranker.db"),
+    profile: ProfileOption,
+    db: DatabaseOption,
     limit: Annotated[
         int, typer.Option(min=1, help="Most postings to judge in this run.")
     ] = DEFAULT_JUDGE_LIMIT,
@@ -474,8 +532,8 @@ def open_browser(address: str) -> None:
 
 @app.command("dashboard")
 def dashboard_command(
-    profile: ProfileOption = Path("profile.yaml"),
-    db: DatabaseOption = Path("data/ranker.db"),
+    profile: ProfileOption,
+    db: DatabaseOption,
     port: Annotated[
         int, typer.Option(min=1024, max=65535, help="Local port the dashboard answers on.")
     ] = DEFAULT_PORT,

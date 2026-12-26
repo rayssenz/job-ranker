@@ -24,9 +24,10 @@ PRIVATE_PATHS = [
 ]
 
 PUBLIC_PATHS = [
-    "config/profile.example.yaml",
-    "config/companies.example.yaml",
-    "config/searches.example.yaml",
+    "src/jobranker/examples/profile.example.yaml",
+    "src/jobranker/examples/companies.example.yaml",
+    "src/jobranker/examples/searches.example.yaml",
+    "src/jobranker/examples/env.example",
     ".env.example",
     "evals/cases.jsonl",
     "src/jobranker/cli.py",
