@@ -7,11 +7,12 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from support import RUBRIC, points
 from test_web_pages import NOW, PROFILE, add, decide, posting, site
 from test_web_safety import row_id, token_of
 
 from jobranker.judge.prompt import PROMPT_VERSION
-from jobranker.models import Verdict
+from jobranker.models import Score
 from jobranker.store import Decision, Label, Store
 
 LONG = "Train and ship ranking models. " * 40
@@ -90,8 +91,8 @@ def test_page_hides_what_the_judge_said(db: Path) -> None:
     with Store(db) as store:
         stored = store.get("greenhouse", "northwindrobotics", "1")
         assert stored is not None
-        verdict = Verdict(
-            decision="yes",
+        score = Score(
+            points=points(5, 3, 4),
             reasons=("Matches the wanted roles closely.",),
             matched=("Python",),
             missing=("Kubernetes",),
@@ -102,14 +103,14 @@ def test_page_hides_what_the_judge_said(db: Path) -> None:
             duration_ms=1,
             cost_usd=0.0,
         )
-        store.save_verdict(stored, verdict, PROFILE.judge_digest, PROMPT_VERSION, NOW)
+        store.save_score(stored, score, PROFILE.judge_digest, RUBRIC.digest, PROMPT_VERSION, NOW)
     client = site(db)
     # The review page does show the answer and its reason, so the check below can fail.
     review = client.get("/").text
-    assert "Fits" in review and "Matches the wanted roles" in review
+    assert "<strong>80</strong> of 100" in review and "Matches the wanted roles" in review
     html = client.get("/rate").text
     assert shown(html) is not None
-    for hidden in ("Fits", "Does not fit", "Matches the wanted roles", "verdict"):
+    for hidden in ("of 100", "Role 5", "No score yet", "Matches the wanted roles", 'class="score"'):
         assert hidden not in html
 
 

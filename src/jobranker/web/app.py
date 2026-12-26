@@ -6,7 +6,7 @@ names this machine, and changes data only with the token of this start.
 """
 
 import secrets
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -23,8 +23,9 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from jobranker.collect import utc_now
 from jobranker.judge.prompt import PROMPT_VERSION
 from jobranker.labels import BACKUP_NAME, TARGET, shuffled, write_backup
-from jobranker.models import Verdict
+from jobranker.models import POINTS, Score
 from jobranker.profile import Profile
+from jobranker.rubric import FULL_TOTAL, Rubric
 from jobranker.rules import RULES_VERSION
 from jobranker.screening import apply_rules
 from jobranker.store import (
@@ -91,8 +92,14 @@ class Card:
     description: str
     link: str | None
     stamp: str | None = None
-    # "yes", "no", or empty when the posting has no verdict that still counts.
-    verdict: str = ""
+    # None when the posting has no score, or one for other criteria than those of today.
+    total: int | None = None
+    # Each criterion with its points, or nothing when the posting has no score.
+    points: tuple[tuple[str, int], ...] = ()
+    # The criteria that capped the total, as the card names them.
+    capped: str = ""
+    # The posting, the profile, the criteria or the prompt changed since the score was given.
+    older: bool = False
     reasons: tuple[str, ...] = ()
 
 
@@ -150,13 +157,26 @@ def _minute(moment: datetime) -> str:
     return f"{moment.astimezone():%H:%M}"
 
 
+def _named(criterion: str) -> str:
+    """A criterion as a card names it."""
+    return criterion.replace("_", " ").capitalize()
+
+
 def _card(
     stored: StoredPosting,
     now: datetime,
+    rubric: Rubric,
+    score: Score | None = None,
+    *,
     decided_at: datetime | None = None,
-    verdict: Verdict | None = None,
+    older: bool = False,
 ) -> Card:
     posting = stored.posting
+    points = {} if score is None else score.points
+    # Every card lists the criteria in the order of the rubric, whatever order the judge
+    # answered in. Criteria that the rubric no longer has come last.
+    known = [name for name in rubric.names if name in points]
+    names = known + [name for name in points if name not in known]
     short, cut = view.excerpt(posting.description)
     source = view.SOURCE_NAMES.get(posting.source, posting.source)
     return Card(
@@ -171,8 +191,11 @@ def _card(
         description=posting.description,
         link=view.safe_link(posting.url),
         stamp=None if decided_at is None else f"Applied {_day(decided_at)}",
-        verdict="" if verdict is None else verdict.decision,
-        reasons=() if verdict is None else verdict.reasons,
+        total=rubric.total(points),
+        capped=", ".join(map(_named, rubric.capped_by(points))),
+        older=older,
+        points=tuple((_named(name), points[name]) for name in names),
+        reasons=() if score is None else score.reasons,
     )
 
 
@@ -238,13 +261,11 @@ def _page_number(value: str) -> int:
         return 1
 
 
-def review_address(entry: bool, query: str, page: int, yes: bool = False) -> str:
+def review_address(entry: bool, query: str, page: int) -> str:
     """The address of a view of the review tab, built from checked values only."""
     values = {}
     if entry:
         values["entry"] = "1"
-    if yes:
-        values["yes"] = "1"
     if query:
         values["q"] = query
     if page > 1:
@@ -253,9 +274,14 @@ def review_address(entry: bool, query: str, page: int, yes: bool = False) -> str
 
 
 def create_app(
-    db: Path, profile: Profile, *, port: int, now: Callable[[], datetime] = utc_now
+    db: Path,
+    profile: Profile,
+    rubric: Rubric,
+    *,
+    port: int,
+    now: Callable[[], datetime] = utc_now,
 ) -> FastAPI:
-    """The application for one database and one profile, as it runs on `port`."""
+    """The application for one database, one profile and one rubric, as it runs on `port`."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(Guard, port=port)
     # New at each start and kept in memory only, so a token of an earlier start is worthless.
@@ -273,7 +299,14 @@ def create_app(
             DISMISSED: len(store.decided_groups(Decision.DISMISSED)),
         }
         tabs = [Tab(path, label, counts.get(path)) for path, label in _TAB_LABELS.items()]
-        page = templates.get_template(name).render(tabs=tabs, active=active, token=token, **context)
+        page = templates.get_template(name).render(
+            tabs=tabs,
+            active=active,
+            token=token,
+            full_total=FULL_TOTAL,
+            full_points=POINTS.stop - 1,
+            **context,
+        )
         return HTMLResponse(page)
 
     @app.exception_handler(Exception)
@@ -304,40 +337,39 @@ def create_app(
                 checked[:] = [mark]
             yield store
 
-    def verdicts(store: Store, groups: Sequence[StoredPosting]) -> dict[int, Verdict]:
-        """The verdicts that still count for these postings. The dashboard only reads them."""
+    def scores(store: Store, groups: Sequence[StoredPosting]) -> dict[int, Score]:
+        """The scores that still count for these postings. The dashboard only reads them."""
         ids = [stored.id for stored in groups]
-        return store.current_verdicts(ids, profile.judge_digest, PROMPT_VERSION)
+        return store.current_scores(ids, profile.judge_digest, rubric.digest, PROMPT_VERSION)
+
+    def totals_of(scored: Mapping[int, Score]) -> dict[int, int]:
+        """The total of each posting whose points are for the criteria of this rubric."""
+        found = {row: rubric.total(score.points) for row, score in scored.items()}
+        return {row: total for row, total in found.items() if total is not None}
 
     @app.get(REVIEW, response_class=HTMLResponse)
-    def review(entry: str = "", q: str = "", page: str = "1", yes: str = "") -> HTMLResponse:
+    def review(entry: str = "", q: str = "", page: str = "1") -> HTMLResponse:
         only_entry = entry == "1"
-        only_yes = yes == "1"
         query = _query(q)
         moment = now()
         with opened() as store:
             groups = store.review_groups(profile.digest, RULES_VERSION)
-            judged = verdicts(store, groups)
+            scored = scores(store, groups)
+            totals = totals_of(scored)
             kept = [
                 stored
                 for stored in groups
                 if (not only_entry or view.is_entry_level(stored.posting.title, profile))
                 and view.matches(stored.posting, query)
             ]
-            if only_yes:
-                kept = [s for s in kept if s.id in judged and judged[s.id].decision == "yes"]
-                # Fewest missing requirements first. The sort keeps newest first among equals.
-                kept.sort(key=lambda s: len(judged[s.id].missing))
+            # Highest total first, and the jobs without a score last. A total of 0 is a score.
+            # The sort keeps newest first among equals.
+            kept.sort(key=lambda s: totals.get(s.id, -1), reverse=True)
             pages = max(1, -(-len(kept) // PAGE_SIZE))
             number = min(_page_number(page), pages)
             shown = kept[(number - 1) * PAGE_SIZE : number * PAGE_SIZE]
             if kept:
                 empty = ""
-            elif groups and only_yes and not only_entry and not query:
-                empty = (
-                    "No job has a yes. Run `jobrank judge` in the terminal, or turn the switch off."
-                    " If profile.yaml changed since the dashboard started, start it again."
-                )
             elif groups:
                 empty = "No job matches. Clear the search or turn the switch off."
             elif not store.count():
@@ -360,25 +392,19 @@ def create_app(
                 REVIEW,
                 count=len(groups),
                 words=f"{_noun(len(groups), 'job', 'jobs')} to review",
-                cards=[_card(stored, moment, verdict=judged.get(stored.id)) for stored in shown],
+                cards=[_card(stored, moment, rubric, scored.get(stored.id)) for stored in shown],
+                unscored=sum(stored.id not in totals for stored in kept),
                 empty=empty,
                 filters=True,
-                filtered=only_entry or only_yes or bool(query),
+                filtered=only_entry or bool(query),
                 entry=only_entry,
-                yes=only_yes,
                 query=query,
                 kept=len(kept),
                 total=len(groups),
                 page=number,
                 pages=pages,
-                previous=(
-                    review_address(only_entry, query, number - 1, only_yes) if number > 1 else None
-                ),
-                next=(
-                    review_address(only_entry, query, number + 1, only_yes)
-                    if number < pages
-                    else None
-                ),
+                previous=review_address(only_entry, query, number - 1) if number > 1 else None,
+                next=review_address(only_entry, query, number + 1) if number < pages else None,
                 run=_run_row(latest[0]) if latest else None,
                 tab="review",
             )
@@ -388,11 +414,19 @@ def create_app(
         stamped = path == APPLIED
         with opened() as store:
             groups = store.decided_groups(_DECISION_OF[path])
-            # A decided posting is never judged again, so its last verdict is shown even when
-            # the profile or the prompt changed since.
-            judged = store.stored_verdicts([stored.id for stored, _ in groups])
+            # A decided posting is never judged again, so its last score is shown even when
+            # the profile, the rubric or the prompt changed since.
+            scored = store.stored_scores([stored.id for stored, _ in groups])
+            current = scores(store, [stored for stored, _ in groups])
             cards = [
-                _card(stored, moment, at if stamped else None, judged.get(stored.id))
+                _card(
+                    stored,
+                    moment,
+                    rubric,
+                    scored.get(stored.id),
+                    decided_at=at if stamped else None,
+                    older=stored.id in scored and stored.id not in current,
+                )
                 for stored, at in groups
             ]
             return render(
@@ -438,7 +472,7 @@ def create_app(
     skipped: set[int] = set()
 
     def next_job(store: Store) -> tuple[RateJob | None, int]:
-        """The next job to rate and how many are left, in an order no verdict can steer."""
+        """The next job to rate and how many are left, in an order no score can steer."""
         waiting = shuffled(store.unlabelled_groups(profile.digest, RULES_VERSION))
         if waiting and all(stored.id in skipped for stored in waiting):
             skipped.clear()
@@ -535,13 +569,9 @@ def create_app(
     def unclear() -> PlainTextResponse:
         return PlainTextResponse("This request names no job and decision the dashboard knows.", 400)
 
-    def back(
-        tab: str, entry: str = "", q: str = "", page: str = "1", yes: str = ""
-    ) -> RedirectResponse:
+    def back(tab: str, entry: str = "", q: str = "", page: str = "1") -> RedirectResponse:
         """Send the browser to the tab it came from. No posted address is ever used."""
-        target = _TAB_PATHS.get(tab) or review_address(
-            entry == "1", _query(q), _page_number(page), yes == "1"
-        )
+        target = _TAB_PATHS.get(tab) or review_address(entry == "1", _query(q), _page_number(page))
         return RedirectResponse(target, status_code=303)
 
     @app.post("/decide")
@@ -553,7 +583,6 @@ def create_app(
         entry: str = Form(""),
         q: str = Form(""),
         page: str = Form("1"),
-        yes: str = Form(""),
     ) -> Response:
         if not allowed(token):
             return refused()
@@ -563,7 +592,7 @@ def create_app(
         with Store(db) as store:
             if not store.decide(row, Decision(decision), now()):
                 return PlainTextResponse("This job is not stored.", 404)
-        return back(tab, entry, q, page, yes)
+        return back(tab, entry, q, page)
 
     @app.post(RATE)
     def save_rating(

@@ -74,6 +74,15 @@ function show(page) {
       cards.classList.remove("entering");
     }
     document.querySelector("main").replaceWith(document.adoptNode(list));
+  } else {
+    /* The list stays, so the line about the jobs without a score is brought up to date. */
+    const old = document.querySelector(".unscored");
+    const fresh = list.querySelector(".unscored");
+    if (old && fresh) {
+      old.replaceWith(document.adoptNode(fresh));
+    } else if (old) {
+      old.remove();
+    }
   }
   document.querySelector(".top").replaceWith(document.adoptNode(top));
   document.title = page.title;

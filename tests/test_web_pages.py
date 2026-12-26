@@ -1,6 +1,7 @@
 """The pages of the dashboard, read side. Every posting here is made up."""
 
 import re
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from html import unescape
 from importlib import resources
@@ -8,13 +9,15 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from support import RUBRIC, points
 
 from jobranker.judge.prompt import PROMPT_VERSION
-from jobranker.models import Posting, Verdict
+from jobranker.models import Posting, Score
 from jobranker.profile import Levels, Profile
+from jobranker.rubric import Rubric
 from jobranker.rules import RULES_VERSION
 from jobranker.screening import apply_rules
-from jobranker.store import Decision, Store
+from jobranker.store import Decision, Store, _judge_input
 from jobranker.web.app import create_app
 
 PORT = 8765
@@ -58,13 +61,15 @@ def decide(db: Path, item: Posting, decision: Decision, when: datetime = NOW) ->
         assert store.decide(stored.id, decision, when)
 
 
-def site(db: Path, *, now: datetime = NOW, profile: Profile = PROFILE) -> TestClient:
-    app = create_app(db, profile, port=PORT, now=lambda: now)
+def site(
+    db: Path, *, now: datetime = NOW, profile: Profile = PROFILE, rubric: Rubric = RUBRIC
+) -> TestClient:
+    app = create_app(db, profile, rubric, port=PORT, now=lambda: now)
     return TestClient(app, base_url=f"http://127.0.0.1:{PORT}")
 
 
-def page(db: Path, path: str = "/", *, profile: Profile = PROFILE) -> str:
-    response = site(db, profile=profile).get(path)
+def page(db: Path, path: str = "/", *, profile: Profile = PROFILE, rubric: Rubric = RUBRIC) -> str:
+    response = site(db, profile=profile, rubric=rubric).get(path)
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
     html: str = response.text
@@ -829,18 +834,17 @@ JUDGING = Profile(
 def judge(
     db: Path,
     item: Posting,
-    decision: str = "yes",
+    given: dict[str, int] | None = None,
     *,
     reasons: tuple[str, ...] = ("Asks for Python, which is in the profile.",),
-    missing: tuple[str, ...] = (),
     profile: Profile = JUDGING,
     model: str = "model-a",
 ) -> None:
-    verdict = Verdict(
-        decision=decision,  # type: ignore[arg-type]
+    score = Score(
+        points=given or points(),
         reasons=reasons,
         matched=(),
-        missing=missing,
+        missing=(),
         cut=False,
         model=model,
         input_tokens=0,
@@ -851,7 +855,7 @@ def judge(
     with Store(db) as store:
         stored = store.get(item.source, item.board, item.posting_id)
         assert stored is not None
-        store.save_verdict(stored, verdict, profile.judge_digest, PROMPT_VERSION, NOW)
+        store.save_score(stored, score, profile.judge_digest, RUBRIC.digest, PROMPT_VERSION, NOW)
 
 
 def card_of(html: str, title: str) -> str:
@@ -862,115 +866,141 @@ def card_of(html: str, title: str) -> str:
     return card
 
 
-def verdict_postings(db: Path) -> tuple[Posting, Posting, Posting]:
-    fits, not_fit, unjudged = posting(1), posting(2), posting(3)
-    add(db, fits, seen=NOW - timedelta(days=4))
-    add(db, not_fit, seen=NOW - timedelta(days=3))
-    add(db, unjudged, seen=NOW - timedelta(days=2))
-    judge(db, fits, reasons=("Asks for Python.", "Junior level."))
-    judge(db, not_fit, "no", reasons=("Needs five years of Rust.",), missing=("Rust",))
-    return fits, not_fit, unjudged
+def total_of(card: str) -> str | None:
+    found = re.search(r'<p class="score"><strong>(\d+)</strong> of 100</p>', card)
+    return None if found is None else found[1]
 
 
-def test_judged_card_shows_its_mark_and_reasons_and_the_others_say_not_judged(db: Path) -> None:
-    verdict_postings(db)
+def points_of(card: str) -> list[str]:
+    return re.findall(r'<li class="point">(.*?)</li>', card)
+
+
+def scored_postings(db: Path) -> tuple[Posting, Posting, Posting]:
+    good, weak, unscored = posting(1), posting(2), posting(3)
+    add(db, good, seen=NOW - timedelta(days=4))
+    add(db, weak, seen=NOW - timedelta(days=3))
+    add(db, unscored, seen=NOW - timedelta(days=2))
+    judge(db, good, points(5, 3, 4), reasons=("Asks for Python.", "Junior level."))
+    judge(db, weak, points(1, 2, 1), reasons=("Needs five years of Rust.",))
+    return good, weak, unscored
+
+
+def test_card_shows_the_total_the_points_per_criterion_and_the_reasons(db: Path) -> None:
+    scored_postings(db)
     html = page(db, profile=JUDGING)
-    assert titles(html) == ["Role 3", "Role 2", "Role 1"]
-    yes, no, none = (card_of(html, f"Role {n}") for n in (1, 2, 3))
-    assert '<p class="verdict yes">Fits</p>' in yes
-    assert re.findall(r"<li>(.*?)</li>", yes) == ["Asks for Python.", "Junior level."]
-    assert '<p class="verdict no">Does not fit</p>' in no
-    assert "Needs five years of Rust." in no
-    assert "Not judged yet" in none
-    assert "verdict yes" not in none and "<li>" not in none
-    assert "Not judged yet" not in yes and "Not judged yet" not in no
+    good, weak, none = (card_of(html, f"Role {n}") for n in (1, 2, 3))
+    assert total_of(good) == "80"
+    assert points_of(good) == ["Role 5 of 5", "Skills 3 of 5", "Level 4 of 5"]
+    assert re.findall(r"<li>(.*?)</li>", good) == ["Asks for Python.", "Junior level."]
+    assert total_of(weak) == "8"
+    assert "Needs five years of Rust." in weak
+    assert "No score yet" in none
+    assert total_of(none) is None and points_of(none) == []
+    assert "No score yet" not in good and "No score yet" not in weak
+    assert "Fits" not in html and "Does not fit" not in html and "Only yes" not in html
 
 
-def test_verdict_of_any_model_is_shown(db: Path) -> None:
+def test_jobs_are_sorted_by_total_then_newest_and_the_unscored_come_last(db: Path) -> None:
+    for days, number in enumerate((6, 5, 4, 3, 2, 1), start=1):
+        add(db, posting(number), seen=NOW - timedelta(days=days))
+    judge(db, posting(1), points(5, 5, 5))
+    judge(db, posting(2), points(3, 3, 3))
+    judge(db, posting(3), points(1, 5, 5))
+    judge(db, posting(5), points(1, 1, 1))
+    html = page(db, profile=JUDGING)
+    # Role 2 and Role 3 both have 50, so the newer one is first. Role 5 has 0 and is scored.
+    assert titles(html) == ["Role 1", "Role 3", "Role 2", "Role 5", "Role 6", "Role 4"]
+    assert "2 jobs have no score yet and come last." in html
+
+
+def test_order_holds_across_pages_and_with_the_switch_and_the_search(db: Path) -> None:
+    many(db, 60)
+    judge(db, posting(0), points(5, 5, 5))
+    assert titles(page(db, profile=JUDGING))[0] == "Role 0"
+    assert "Role 0" not in titles(page(db, "/?page=2", profile=JUDGING))
+
+
+def test_switch_and_search_keep_the_order(db: Path) -> None:
+    entry_level_postings(db)
+    # In both lists the older job has the higher total, so the newest first order would fail.
+    judge(db, posting(1, title="Data Engineer"), points(5, 5, 5))
+    judge(db, posting(2, title="Junior Data Engineer"), points(2, 2, 2))
+    judge(db, posting(3, title="Working Student ML", location="Porto"), points(1, 1, 1))
+    assert titles(page(db, "/?entry=1", profile=JUDGING)) == [
+        "Junior Data Engineer",
+        "Working Student ML",
+    ]
+    assert titles(page(db, "/?q=data", profile=JUDGING)) == [
+        "Data Engineer",
+        "Junior Data Engineer",
+    ]
+
+
+def test_new_weights_change_the_total_and_the_order_without_a_new_answer(db: Path) -> None:
+    add(db, posting(1), posting(2))
+    judge(db, posting(1), points(5, 1, 1))
+    judge(db, posting(2), points(1, 5, 1))
+    assert titles(page(db, profile=JUDGING)) == ["Role 1", "Role 2"]
+    turned = RUBRIC.model_dump()
+    turned["criteria"][0]["weight"], turned["criteria"][1]["weight"] = 30, 50
+    html = page(db, profile=JUDGING, rubric=Rubric.model_validate(turned))
+    assert titles(html) == ["Role 2", "Role 1"]
+    assert total_of(card_of(html, "Role 2")) == "50"
+
+
+def test_an_old_yes_or_no_is_never_shown_as_a_score(db: Path) -> None:
+    add(db, posting(1), posting(2))
+    connection = sqlite3.connect(db)
+    # The answers are for the text, the profile and the prompt of today, so nothing but their
+    # kind keeps them off the page.
+    for number, answer in ((1, "yes"), (2, "no")):
+        read = _judge_input(posting(number).content_hash, posting(number).company)
+        connection.execute(
+            "INSERT INTO verdicts VALUES (?, ?, ?, ?, 'model-a', ?, '[\"Old reason.\"]',"
+            " '[]', '[]', 0, 1, 1, 1, 0.0, ?)",
+            (number, read, JUDGING.judge_digest, PROMPT_VERSION, answer, NOW.isoformat()),
+        )
+    connection.commit()
+    connection.close()
+    decide(db, posting(2), Decision.APPLIED)
+    for path, title in (("/", "Role 1"), ("/applied", "Role 2")):
+        card = card_of(page(db, path, profile=JUDGING), title)
+        assert total_of(card) is None and points_of(card) == []
+        assert "Old reason." not in card
+        assert "Fits" not in card and "Does not fit" not in card and "verdict" not in card
+    assert "No score yet" in page(db, profile=JUDGING)
+
+
+def test_score_of_any_model_is_shown(db: Path) -> None:
     add(db, posting(1))
     judge(db, posting(1), model="model-b")
-    assert '<p class="verdict yes">Fits</p>' in page(db, profile=JUDGING)
+    assert total_of(page(db, profile=JUDGING)) == "100"
 
 
-def test_stale_verdict_is_shown_as_not_judged(db: Path) -> None:
+def test_stale_score_is_shown_as_no_score(db: Path) -> None:
     add(db, posting(1))
     judge(db, posting(1))
     other = JUDGING.model_copy(update={"skills": ["Python", "SQL"]})
     html = page(db, profile=other)
-    assert "Not judged yet" in html
-    assert "verdict yes" not in html
+    assert "No score yet" in html
+    assert total_of(html) is None
+    # The dashboard reads both files once, so the note says what to do after a change.
+    assert "If profile.yaml or the rubric changed since the dashboard started" in html
     # A change of the posting text has the same effect.
     add(db, posting(1, description="Build other models."))
-    assert "Not judged yet" in page(db, profile=JUDGING)
-
-
-def test_only_yes_is_off_when_the_dashboard_opens_and_a_no_is_still_shown(db: Path) -> None:
-    verdict_postings(db)
-    for path in ("/", "/?yes=0", "/?yes=true", "/?yes="):
-        html = page(db, path, profile=JUDGING)
-        assert len(titles(html)) == 3
-        assert re.search(r'<input[^>]*name="yes"[^>]*>', html)
-        assert not re.search(r'<input[^>]*name="yes"[^>]*checked', html)
-
-
-def test_only_yes_keeps_the_yes_cards_with_the_fewest_missing_first(db: Path) -> None:
-    two, none, one, no = posting(1), posting(2), posting(3), posting(4)
-    for days, item in enumerate((no, one, none, two), start=1):
-        add(db, item, seen=NOW - timedelta(days=days))
-    newest_without_missing = posting(5)
-    add(db, newest_without_missing, seen=NOW - timedelta(hours=30))
-    add(db, posting(6), seen=NOW - timedelta(hours=40))
-    judge(db, two, missing=("Airflow", "Docker"))
-    judge(db, none)
-    judge(db, one, missing=("Airflow",))
-    judge(db, no, "no")
-    judge(db, newest_without_missing)
-    html = page(db, "/?yes=1", profile=JUDGING)
-    assert titles(html) == ["Role 5", "Role 2", "Role 3", "Role 1"]
-    assert re.search(r'<input[^>]*name="yes"[^>]*checked', html)
-    assert counts(html)["/"] == 6
-    assert "Showing 4 of 6" in html
-
-
-def test_only_yes_combines_with_the_other_switch_and_the_search(db: Path) -> None:
-    entry_level_postings(db)
-    judge(db, posting(2, title="Junior Data Engineer"))
-    judge(db, posting(1, title="Data Engineer"))
-    judge(db, posting(3, title="Working Student ML", location="Porto"), "no")
-    assert titles(page(db, "/?yes=1&entry=1", profile=JUDGING)) == ["Junior Data Engineer"]
-    assert titles(page(db, "/?yes=1&q=data", profile=JUDGING)) == [
-        "Junior Data Engineer",
-        "Data Engineer",
-    ]
-
-
-def test_only_yes_without_a_yes_says_what_to_do(db: Path) -> None:
-    add(db, posting(1))
-    html = page(db, "/?yes=1", profile=JUDGING)
-    assert titles(html) == []
-    assert "No job has a yes. Run `jobrank judge` in the terminal, or turn the switch off." in html
-
-
-def test_page_links_and_decision_forms_keep_only_yes(db: Path) -> None:
-    many(db, 60)
-    for number in range(60):
-        judge(db, posting(number))
-    html = page(db, "/?yes=1", profile=JUDGING)
-    assert len(titles(html)) == 50
-    assert 'href="/?yes=1&amp;page=2"' in html
-    assert 'name="yes" value="1"' in card_of(html, titles(html)[0])
-    assert 'type="hidden" name="yes"' not in page(db, profile=JUDGING)
+    assert "No score yet" in page(db, profile=JUDGING)
 
 
 @pytest.mark.parametrize("path", ["/applied", "/dismissed"])
-def test_decided_tabs_show_the_verdict_too(db: Path, path: str) -> None:
-    fits, _, unjudged = verdict_postings(db)
+def test_decided_tabs_show_the_score_too(db: Path, path: str) -> None:
+    good, _, unscored = scored_postings(db)
     decision = Decision.APPLIED if path == "/applied" else Decision.DISMISSED
-    decide(db, fits, decision)
-    decide(db, unjudged, decision)
+    decide(db, good, decision)
+    decide(db, unscored, decision)
     html = page(db, path, profile=JUDGING)
-    assert '<p class="verdict yes">Fits</p>' in card_of(html, "Role 1")
-    assert "Not judged" not in card_of(html, "Role 3")
+    assert total_of(card_of(html, "Role 1")) == "80"
+    assert "No score" not in card_of(html, "Role 3")
+    assert "come last" not in html
 
 
 def test_markup_in_a_reason_is_shown_as_text(db: Path) -> None:
@@ -987,40 +1017,78 @@ def test_markup_in_a_reason_is_shown_as_text(db: Path) -> None:
     assert "49" not in card_of(html, "Role 1")
 
 
-def test_a_page_request_with_verdicts_stores_nothing(db: Path) -> None:
-    verdict_postings(db)
+def test_a_page_request_with_scores_stores_nothing(db: Path) -> None:
+    scored_postings(db)
     with Store(db) as store:
         before = store.dump()
-    for path in (*PAGES, "/?yes=1"):
+    for path in PAGES:
         page(db, path, profile=JUDGING)
     with Store(db) as store:
         assert store.dump() == before
 
 
-def test_verdict_marks_use_tested_colours_and_never_the_accent(db: Path) -> None:
+def test_score_mark_uses_tested_colours_and_never_the_accent(db: Path) -> None:
     found = dict(rules(stylesheet(db)))
-    assert "background: var(--brand)" in found[".verdict.yes"]
-    assert "color: #fff" in found[".verdict.yes"]
-    assert "background: var(--base)" in found[".verdict.no"]
-    assert "var(--accent)" not in found[".verdict.yes"] + found[".verdict.no"] + found[".verdict"]
+    assert "background: var(--brand)" in found[".score"]
+    assert "color: #fff" in found[".score"]
+    assert "var(--accent)" not in found[".score"] + found[".point"]
     assert "overflow-wrap: anywhere" in found[".reasons"]
 
 
-def test_decided_card_keeps_its_verdict_after_a_profile_change(db: Path) -> None:
-    fits, _, unjudged = verdict_postings(db)
-    decide(db, fits, Decision.APPLIED)
-    decide(db, unjudged, Decision.APPLIED)
+def test_decided_card_keeps_its_score_after_a_change_of_profile_or_rubric(db: Path) -> None:
+    good, _, unscored = scored_postings(db)
+    decide(db, good, Decision.APPLIED)
+    decide(db, unscored, Decision.APPLIED)
     other = JUDGING.model_copy(update={"skills": ["Python", "SQL"]})
     html = page(db, "/applied", profile=other)
     # A decided posting is never judged again, so what was said at the time stays.
-    assert '<p class="verdict yes">Fits</p>' in card_of(html, "Role 1")
+    assert total_of(card_of(html, "Role 1")) == "80"
     assert "Asks for Python." in card_of(html, "Role 1")
     # A decided card that was never judged says nothing, since no run will judge it.
-    assert "Not judged" not in card_of(html, "Role 3")
-    assert "verdict" not in card_of(html, "Role 3")
+    assert 'class="judged"' not in card_of(html, "Role 3")
+    # With other criteria the points stay readable, and no total is made up for them.
+    fewer = Rubric(criteria=RUBRIC.criteria[:2])
+    card = card_of(page(db, "/applied", profile=JUDGING, rubric=fewer), "Role 1")
+    assert total_of(card) is None
+    assert points_of(card) == ["Role 5 of 5", "Skills 3 of 5", "Level 4 of 5"]
 
 
-def test_only_yes_without_a_yes_reminds_of_a_changed_profile(db: Path) -> None:
-    add(db, posting(1))
-    html = page(db, "/?yes=1", profile=JUDGING)
-    assert "If profile.yaml changed since the dashboard started, start it again." in html
+def test_capped_card_says_why_and_ranks_below_a_good_match(db: Path) -> None:
+    add(db, posting(1), posting(2))
+    judge(db, posting(1), points(4, 4, 4))
+    judge(db, posting(2), points(5, 5, 1))
+    fields = RUBRIC.model_dump()
+    fields["criteria"][2]["dealbreaker"] = True
+    html = page(db, profile=JUDGING, rubric=Rubric.model_validate(fields))
+    assert titles(html) == ["Role 1", "Role 2"]
+    assert total_of(card_of(html, "Role 2")) == "40"
+    assert "Capped, because of: Level" in card_of(html, "Role 2")
+    assert "Capped" not in card_of(html, "Role 1")
+
+
+def test_every_card_lists_the_criteria_in_the_order_of_the_rubric(db: Path) -> None:
+    add(db, posting(1), posting(2))
+    judge(db, posting(1), {"level": 4, "role": 5, "skills": 3})
+    judge(db, posting(2), {"skills": 3, "level": 4, "role": 5})
+    html = page(db, profile=JUDGING)
+    for title in ("Role 1", "Role 2"):
+        assert points_of(card_of(html, title)) == ["Role 5 of 5", "Skills 3 of 5", "Level 4 of 5"]
+
+
+def test_decided_card_says_when_its_score_is_from_before_a_change(db: Path) -> None:
+    good, weak, unscored = scored_postings(db)
+    for item in (good, weak, unscored):
+        decide(db, item, Decision.APPLIED)
+    note = "Older score"
+    assert note not in page(db, "/applied", profile=JUDGING)
+    words = RUBRIC.model_dump()
+    words["criteria"][0]["description"] = "Something else."
+    html = page(db, "/applied", profile=JUDGING, rubric=Rubric.model_validate(words))
+    assert note in card_of(html, "Role 1") and note in card_of(html, "Role 2")
+    assert note not in card_of(html, "Role 3")
+
+
+def test_script_refreshes_the_line_about_jobs_without_a_score(db: Path) -> None:
+    # A decision changes how many are left, and the list itself is not loaded again.
+    script = site(db).get("/static/dashboard.js").text
+    assert '".unscored"' in script

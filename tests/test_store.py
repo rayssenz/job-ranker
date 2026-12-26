@@ -4,9 +4,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from support import points
 
-from jobranker.models import Posting, Verdict
-from jobranker.store import Decision, Outcome, RunSummary, Store, StoreError
+from jobranker.models import Posting, Score
+from jobranker.store import Decision, Outcome, RunSummary, Store, StoreError, _judge_input
 
 T1 = datetime(2026, 11, 19, 8, 0, tzinfo=UTC)
 T2 = datetime(2026, 11, 20, 8, 0, tzinfo=UTC)
@@ -37,7 +38,7 @@ def test_creates_missing_folder_and_schema_version(tmp_path: Path) -> None:
     path = tmp_path / "data" / "ranker.db"
     Store(path).close()
     connection = sqlite3.connect(path)
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 9
     connection.close()
 
 
@@ -249,7 +250,7 @@ def assert_refused(path: Path) -> None:
     assert error.value.__cause__ is None
 
 
-@pytest.mark.parametrize("version", [-1, 8, 99])
+@pytest.mark.parametrize("version", [-1, 10, 99])
 def test_version_without_an_upgrade_step_is_refused(tmp_path: Path, version: int) -> None:
     path = tmp_path / "ranker.db"
     connection = sqlite3.connect(path)
@@ -372,7 +373,7 @@ def test_version_1_database_is_upgraded_and_keeps_its_rows(tmp_path: Path) -> No
         assert store.pending_rules("profile-a", 1) == [stored]
         assert store.decide(stored.id, Decision.APPLIED, T2)
     connection = sqlite3.connect(path)
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 9
     connection.close()
 
 
@@ -525,7 +526,7 @@ def test_version_2_database_is_upgraded_and_keeps_its_rows(tmp_path: Path) -> No
         assert store.decide(stored.id, Decision.DISMISSED, T3)
         assert store.decided_groups(Decision.DISMISSED) == [(stored, T3)]
     connection = sqlite3.connect(path)
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 9
     connection.close()
 
 
@@ -771,10 +772,12 @@ def test_version_3_database_is_upgraded_and_keeps_its_rows(tmp_path: Path) -> No
         assert [row["run_id"] for row in store.runs()] == ["run1"]
         assert store.rule_counts("profile-a", 1) == {"checked": 1, "passed": 1, "groups": 1}
         assert store.decided_groups(Decision.APPLIED) == [(stored, T3)]
-        store.save_verdict(stored, make_verdict(), "judge-a", 1, T4)
-        assert store.current_verdicts([stored.id], "judge-a", 1) == {stored.id: make_verdict()}
+        store.save_score(stored, make_score(), "judge-a", "rubric-a", 1, T4)
+        assert store.current_scores([stored.id], "judge-a", "rubric-a", 1) == {
+            stored.id: make_score()
+        }
     connection = sqlite3.connect(path)
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 9
     connection.close()
 
 
@@ -784,15 +787,15 @@ def test_version_1_database_is_upgraded_to_the_newest_version(tmp_path: Path) ->
     with Store(path) as store:
         assert store.count() == 1
         assert [row["run_id"] for row in store.runs()] == ["run1"]
-        assert store.current_verdicts([1], "judge-a", 1) == {}
+        assert store.current_scores([1], "judge-a", "rubric-a", 1) == {}
     connection = sqlite3.connect(path)
-    assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+    assert connection.execute("PRAGMA user_version").fetchone()[0] == 9
     connection.close()
 
 
-def make_verdict(**changes: object) -> Verdict:
+def make_score(**changes: object) -> Score:
     fields: dict[str, object] = {
-        "decision": "yes",
+        "points": points(5, 3, 4),
         "reasons": ("Asks for Python and SQL, both in the profile.",),
         "matched": ("Python", "SQL"),
         "missing": ("Airflow",),
@@ -803,40 +806,49 @@ def make_verdict(**changes: object) -> Verdict:
         "duration_ms": 1900,
         "cost_usd": 0.0004,
     }
-    return Verdict.model_validate(fields | changes)
+    return Score.model_validate(fields | changes)
 
 
 def waiting(
-    store: Store, judge: str = "judge-a", prompt: int = 1, model: str = "model-a"
+    store: Store,
+    judge: str = "judge-a",
+    prompt: int = 1,
+    model: str = "model-a",
+    rubric: str = "rubric-a",
 ) -> list[Posting]:
-    return [s.posting for s in store.pending_judgement("profile-a", 1, judge, prompt, model)]
+    found = store.pending_judgement("profile-a", 1, judge, rubric, prompt, model)
+    return [stored.posting for stored in found]
 
 
 def judged(
-    store: Store, posting: Posting, verdict: Verdict | None = None, judge: str = "judge-a"
+    store: Store, posting: Posting, score: Score | None = None, judge: str = "judge-a"
 ) -> None:
     stored = store.get(posting.source, posting.board, posting.posting_id)
     assert stored is not None
-    store.save_verdict(stored, verdict or make_verdict(), judge, 1, T3)
+    store.save_score(stored, score or make_score(), judge, "rubric-a", 1, T3)
 
 
-def test_verdict_round_trips_with_every_field(store: Store) -> None:
+def test_score_round_trips_with_every_field(store: Store) -> None:
     old, _ = two_passing(store)
-    verdict = make_verdict(decision="no", reasons=("Needs five years.", "Asks for Rust."), cut=True)
-    judged(store, old, verdict)
-    assert store.current_verdicts([id_of(store, old)], "judge-a", 1) == {id_of(store, old): verdict}
+    score = make_score(
+        points=points(1, 1, 2), reasons=("Needs five years.", "Asks for Rust."), cut=True
+    )
+    judged(store, old, score)
+    assert store.current_scores([id_of(store, old)], "judge-a", "rubric-a", 1) == {
+        id_of(store, old): score
+    }
 
 
-def test_second_verdict_replaces_the_first(store: Store) -> None:
+def test_second_score_replaces_the_first(store: Store) -> None:
     old, _ = two_passing(store)
     judged(store, old)
-    judged(store, old, make_verdict(decision="no"))
-    found = store.current_verdicts([id_of(store, old)], "judge-a", 1)
-    assert found[id_of(store, old)].decision == "no"
-    assert store.dump().count('INSERT INTO "verdicts"') == 1
+    judged(store, old, make_score(points=points(1, 1, 2)))
+    found = store.current_scores([id_of(store, old)], "judge-a", "rubric-a", 1)
+    assert found[id_of(store, old)].points == points(1, 1, 2)
+    assert store.dump().count('INSERT INTO "scores"') == 1
 
 
-def test_groups_wait_for_a_verdict_newest_first_until_they_are_judged(store: Store) -> None:
+def test_groups_wait_for_a_score_newest_first_until_they_are_judged(store: Store) -> None:
     old, new = two_passing(store)
     assert waiting(store) == [new, old]
     judged(store, new)
@@ -854,7 +866,7 @@ def test_decided_and_dropped_groups_do_not_wait(store: Store) -> None:
     assert waiting(store) == [old]
 
 
-def test_verdict_goes_stale_with_the_text_the_judge_profile_the_prompt_and_the_model(
+def test_score_goes_stale_with_the_text_the_profile_the_rubric_the_prompt_and_the_model(
     store: Store,
 ) -> None:
     old, new = two_passing(store)
@@ -862,6 +874,7 @@ def test_verdict_goes_stale_with_the_text_the_judge_profile_the_prompt_and_the_m
     judged(store, new)
     assert waiting(store, judge="judge-b") == [new, old]
     assert waiting(store, prompt=2) == [new, old]
+    assert waiting(store, rubric="rubric-b") == [new, old]
     assert waiting(store, model="model-b") == [new, old]
     changed = old.model_copy(update={"description": "Build other models."})
     store.save(changed, T3)
@@ -869,11 +882,11 @@ def test_verdict_goes_stale_with_the_text_the_judge_profile_the_prompt_and_the_m
     assert waiting(store) == [changed]
 
 
-def test_a_change_of_the_rule_profile_alone_leaves_a_verdict_current(store: Store) -> None:
+def test_a_change_of_the_rule_profile_alone_leaves_a_score_current(store: Store) -> None:
     old, _ = two_passing(store)
     judged(store, old)
     checked(store, old, [], profile="profile-b")
-    pending = store.pending_judgement("profile-b", 1, "judge-a", 1, "model-a")
+    pending = store.pending_judgement("profile-b", 1, "judge-a", "rubric-a", 1, "model-a")
     assert pending == []
 
 
@@ -888,17 +901,17 @@ def test_group_is_judged_again_when_another_posting_comes_to_stand_for_it(store:
     # The original now passes too and stands for the group.
     checked(store, feed, [])
     assert waiting(store) == [feed]
-    assert store.current_verdicts([id_of(store, feed)], "judge-a", 1) == {}
+    assert store.current_scores([id_of(store, feed)], "judge-a", "rubric-a", 1) == {}
 
 
-def test_current_verdicts_take_any_model_and_hide_a_stale_one(store: Store) -> None:
+def test_current_scores_take_any_model_and_hide_a_stale_one(store: Store) -> None:
     old, new = two_passing(store)
-    judged(store, old, make_verdict(model="model-b"))
+    judged(store, old, make_score(model="model-b"))
     judged(store, new, judge="judge-old")
     ids = [id_of(store, old), id_of(store, new)]
-    assert set(store.current_verdicts(ids, "judge-a", 1)) == {id_of(store, old)}
-    assert store.current_verdicts(ids, "judge-a", 2) == {}
-    assert store.current_verdicts([], "judge-a", 1) == {}
+    assert set(store.current_scores(ids, "judge-a", "rubric-a", 1)) == {id_of(store, old)}
+    assert store.current_scores(ids, "judge-a", "rubric-a", 2) == {}
+    assert store.current_scores([], "judge-a", "rubric-a", 1) == {}
 
 
 def test_failed_postings_wait_behind_the_others_fewest_failures_first(store: Store) -> None:
@@ -913,13 +926,13 @@ def test_failed_postings_wait_behind_the_others_fewest_failures_first(store: Sto
         assert stored is not None
         store.record_failure(stored, T3)
     assert waiting(store) == [two, one, three, four]
-    # A verdict clears the failures of its posting.
+    # A score clears the failures of its posting.
     judged(store, four)
     assert waiting(store) == [two, one, three]
     assert store.dump().count('INSERT INTO "judge_failures"') == 1
 
 
-def test_verdict_goes_stale_when_the_company_name_is_corrected(store: Store) -> None:
+def test_score_goes_stale_when_the_company_name_is_corrected(store: Store) -> None:
     old, _ = two_passing(store)
     judged(store, old)
     renamed = old.model_copy(update={"company": "Northwind Robotics Lda"})
@@ -927,13 +940,91 @@ def test_verdict_goes_stale_when_the_company_name_is_corrected(store: Store) -> 
     store.save(renamed, T3)
     checked(store, renamed, [])
     assert renamed in waiting(store)
-    assert store.current_verdicts([id_of(store, renamed)], "judge-a", 1) == {}
+    assert store.current_scores([id_of(store, renamed)], "judge-a", "rubric-a", 1) == {}
 
 
-def test_stored_verdicts_are_given_even_when_they_no_longer_count(store: Store) -> None:
+def test_stored_scores_are_given_even_when_they_no_longer_count(store: Store) -> None:
     old, new = two_passing(store)
     judged(store, old, judge="judge-old")
     ids = [id_of(store, old), id_of(store, new)]
-    assert store.current_verdicts(ids, "judge-a", 1) == {}
-    assert store.stored_verdicts(ids) == {id_of(store, old): make_verdict()}
-    assert store.stored_verdicts([]) == {}
+    assert store.current_scores(ids, "judge-a", "rubric-a", 1) == {}
+    assert store.stored_scores(ids) == {id_of(store, old): make_score()}
+    assert store.stored_scores([]) == {}
+
+
+def rows_of(path: Path) -> dict[str, list[tuple[object, ...]]]:
+    """Every row of every table, as it is in the file."""
+    connection = sqlite3.connect(path)
+    names = [
+        row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    ]
+    found = {name: connection.execute(f"SELECT * FROM {name}").fetchall() for name in names}
+    connection.close()
+    return found
+
+
+def version_7_database(path: Path) -> None:
+    """A file of version 7 with ratings, a replaced rating, a decision and yes and no answers."""
+    postings = [make_posting(posting_id=str(n), title=f"Role {n}") for n in range(1, 6)]
+    with Store(path) as store:
+        for posting in postings:
+            store.save(posting, T1)
+            checked(store, posting, [])
+        for posting, fit in zip(postings, (5, 1, 3, 3, 3), strict=True):
+            assert store.label(id_of(store, posting), fit, T2) is not None
+        store.decide(id_of(store, postings[0]), Decision.APPLIED, T3)
+        stored = store.get("greenhouse", "northwindrobotics", "5")
+        assert stored is not None
+        store.record_failure(stored, T3)
+    connection = sqlite3.connect(path)
+    connection.execute("UPDATE labels SET replaced_by = 1 WHERE case_no = 4")
+    # The answers match the postings as they are, so nothing but their kind sets them aside.
+    for number, answer in ((1, "yes"), (2, "no")):
+        read = _judge_input(postings[number - 1].content_hash, postings[number - 1].company)
+        connection.execute(
+            "INSERT INTO verdicts VALUES (?, ?, 'judge-a', 1, 'model-a', ?, '[\"Old.\"]',"
+            " '[]', '[]', 0, 1, 1, 1, 0.0, ?)",
+            (number, read, answer, T3.isoformat()),
+        )
+    connection.execute("DROP TABLE scores")
+    connection.execute("DROP TABLE drafts")
+    connection.execute("PRAGMA user_version = 7")
+    connection.commit()
+    connection.close()
+
+
+def test_version_7_database_is_upgraded_and_loses_no_rating_and_no_other_row(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "ranker.db"
+    version_7_database(path)
+    before = rows_of(path)
+    assert len(before["labels"]) == 5 and len(before["verdicts"]) == 2
+    with Store(path) as store:
+        assert len(store.labels()) == 4
+        assert len(store.labels(replaced=True)) == 5
+        assert store.set_conflicts() == []
+        # An old yes or no is kept in the file and is never given out as a score.
+        assert store.stored_scores([1, 2]) == {}
+        assert len(waiting(store)) == 4
+    after = rows_of(path)
+    assert {name: after[name] for name in before} == before
+    assert after["scores"] == []
+
+
+def test_database_that_holds_drafts_already_is_upgraded_and_keeps_them(tmp_path: Path) -> None:
+    # Version 8 is the table for drafts. It is the same step on the branch that uses it.
+    path = tmp_path / "ranker.db"
+    version_7_database(path)
+    connection = sqlite3.connect(path)
+    connection.executescript(
+        "CREATE TABLE drafts (posting_id INTEGER PRIMARY KEY REFERENCES postings(id),"
+        " text TEXT NOT NULL, saved_at TEXT NOT NULL); PRAGMA user_version = 8;"
+    )
+    connection.execute("INSERT INTO drafts VALUES (1, 'Dear team', ?)", (T3.isoformat(),))
+    connection.commit()
+    connection.close()
+    before = rows_of(path)
+    Store(path).close()
+    after = rows_of(path)
+    assert {name: after[name] for name in before} == before

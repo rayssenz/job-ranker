@@ -1,0 +1,35 @@
+# How the judge gives points, and how much each criterion counts. This file comes with the
+# program and holds nothing private. What a person wants stays in profile.yaml. A copy at
+# config/rubric.yaml is used in place of this file.
+#
+# The judge gives 1 to 5 points for each criterion. The program works out the total from 0 to
+# 100 with the weights: all 1s is 0, all 5s is 100. Role 5, skills 3 and level 4 is
+# 50 + 15 + 15 = 80.
+#
+# name:        small letters, one word
+# weight:      a whole number above 0. A new weight changes the totals at once, with no new
+#              run of the judge.
+# dealbreaker: true when 1 point here means that the job is out of reach. The total is then
+#              never above dealbreaker_cap, whatever the other points are.
+# description: what the judge looks at. After a change here every posting is judged again.
+dealbreaker_cap: 40
+criteria:
+  - name: role
+    weight: 50
+    description: >-
+      How close the work of the posting is to one of the wanted roles. 5 is one of the
+      wanted roles, 3 is related work, 1 is other work.
+  - name: skills
+    weight: 30
+    dealbreaker: true
+    description: >-
+      How many of the requirements of the posting the person covers with the skills and the
+      languages of the profile. 5 is nearly all, 3 is about half, 1 is hardly any, or a
+      required language that the profile does not list.
+  - name: level
+    weight: 20
+    dealbreaker: true
+    description: >-
+      How well the level and the years of experience that are asked for fit the accepted
+      levels. 5 is an accepted level, 3 is a little above, 1 is a rejected level or far more
+      years.

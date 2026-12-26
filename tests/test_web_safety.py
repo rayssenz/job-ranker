@@ -8,6 +8,7 @@ from pathlib import Path
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from support import RUBRIC
 from test_web_pages import NOW, PORT, PROFILE, add, counts, decide, posting, site, titles
 
 from jobranker.store import Decision, Store
@@ -338,13 +339,13 @@ def test_own_host_names_are_accepted(db: Path, host: str) -> None:
 
 
 def test_host_check_follows_the_port_of_the_application(db: Path) -> None:
-    app = create_app(db, PROFILE, port=9001, now=lambda: NOW)
+    app = create_app(db, PROFILE, RUBRIC, port=9001, now=lambda: NOW)
     assert TestClient(app, base_url="http://127.0.0.1:9001").get("/").status_code == 200
     assert TestClient(app, base_url=OWN).get("/").status_code == 400
 
 
 def test_request_without_a_host_is_refused(db: Path) -> None:
-    app = create_app(db, PROFILE, port=PORT, now=lambda: NOW)
+    app = create_app(db, PROFILE, RUBRIC, port=PORT, now=lambda: NOW)
     sent: list[dict[str, object]] = []
 
     async def receive() -> dict[str, object]:
@@ -396,9 +397,8 @@ def test_request_without_a_host_is_refused(db: Path) -> None:
             "/?entry=1&q=junior+role&page=2",
         ),
         ({"tab": "review", "entry": "yes", "q": "  ", "page": "abc"}, "/"),
-        ({"tab": "review", "yes": "1", "entry": "1", "page": "2"}, "/?entry=1&yes=1&page=2"),
-        ({"tab": "review", "yes": "https://evil.test"}, "/"),
-        ({"tab": "dismissed", "yes": "1"}, "/dismissed"),
+        # A page from before the switch "Only yes" was removed can still send its field.
+        ({"tab": "review", "yes": "1", "entry": "1", "page": "2"}, "/?entry=1&page=2"),
         ({"tab": "applied", "entry": "1", "q": "x", "page": "3"}, "/applied"),
         (
             {"tab": "review", "q": "https://evil.test/?a=b&c=d#e"},
@@ -494,7 +494,7 @@ def test_failure_inside_the_application_keeps_the_headers_and_shows_no_detail(
         raise RuntimeError("secret detail /private/path")
 
     monkeypatch.setattr(Store, "review_groups", broken)
-    app = create_app(db, PROFILE, port=PORT, now=lambda: NOW)
+    app = create_app(db, PROFILE, RUBRIC, port=PORT, now=lambda: NOW)
     client = TestClient(app, base_url=OWN, raise_server_exceptions=False)
     response = client.get("/")
     assert response.status_code == 500

@@ -16,7 +16,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from rich.console import Console
-from support import TOKEN, Recorder, routes
+from support import RUBRIC, RUBRIC_TEXT, TOKEN, Recorder, points, routes
 from typer.testing import CliRunner
 
 from jobranker import cli
@@ -26,6 +26,7 @@ from jobranker.judge.claude_code import DEFAULT_MODEL, ClaudeCodeJudge
 from jobranker.judge.fake import FakeJudge
 from jobranker.models import Posting
 from jobranker.profile import load_profile
+from jobranker.rubric import Rubric
 from jobranker.rules import RULES_VERSION
 from jobranker.store import Store
 from jobranker.web.app import create_app
@@ -343,6 +344,7 @@ def rules_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, 
     monkeypatch.setattr(cli, "make_client", no_requests)
     database, profile = tmp_path / "ranker.db", tmp_path / "profile.yaml"
     profile.write_text(PROFILE_TEXT)
+    (tmp_path / "rubric.yaml").write_text(RUBRIC_TEXT)
     rows = [
         ("1", "Junior Data Engineer", "Lisbon", datetime(2026, 11, 10, tzinfo=UTC)),
         ("2", "Senior Data Engineer", "Lisbon", datetime(2026, 11, 11, tzinfo=UTC)),
@@ -542,7 +544,10 @@ class Served:
 
 
 def dashboard(database: Path, profile: Path, port: int, *extra: str) -> list[str]:
-    return run_command("dashboard", database, profile, "--port", str(port), *extra)
+    rubric = str(profile.parent / "rubric.yaml")
+    return run_command(
+        "dashboard", database, profile, "--rubric", rubric, "--port", str(port), *extra
+    )
 
 
 def test_dashboard_applies_the_rules_and_serves_on_this_machine_only(
@@ -597,7 +602,18 @@ def test_dashboard_stops_when_the_profile_is_missing(
     database, profile = rules_setup(tmp_path, monkeypatch)
     served = Served(monkeypatch)
     profile.unlink()
-    result = runner.invoke(app, ["dashboard", "--db", str(database), "--profile", str(profile)])
+    result = runner.invoke(
+        app,
+        [
+            "dashboard",
+            "--db",
+            str(database),
+            "--profile",
+            str(profile),
+            "--rubric",
+            str(tmp_path / "rubric.yaml"),
+        ],
+    )
     assert result.exit_code == 1
     assert "config/profile.example.yaml" in result.output
     assert "Traceback" not in result.output
@@ -610,7 +626,18 @@ def test_dashboard_stops_when_the_database_is_missing_and_does_not_create_it(
     _, profile = rules_setup(tmp_path, monkeypatch)
     served = Served(monkeypatch)
     missing = tmp_path / "typo" / "ranker.db"
-    result = runner.invoke(app, ["dashboard", "--db", str(missing), "--profile", str(profile)])
+    result = runner.invoke(
+        app,
+        [
+            "dashboard",
+            "--db",
+            str(missing),
+            "--profile",
+            str(profile),
+            "--rubric",
+            str(tmp_path / "rubric.yaml"),
+        ],
+    )
     assert result.exit_code == 1
     assert "jobrank collect" in result.output
     assert not missing.parent.exists()
@@ -628,7 +655,17 @@ def test_dashboard_stops_when_the_port_is_taken(
         port = taken.getsockname()[1]
         result = runner.invoke(
             app,
-            ["dashboard", "--db", str(database), "--profile", str(profile), "--port", str(port)],
+            [
+                "dashboard",
+                "--db",
+                str(database),
+                "--profile",
+                str(profile),
+                "--rubric",
+                str(tmp_path / "rubric.yaml"),
+                "--port",
+                str(port),
+            ],
         )
     assert result.exit_code == 1
     assert "--port" in result.output and str(port) in result.output
@@ -644,7 +681,18 @@ def test_dashboard_refuses_a_port_that_is_no_port(
     database, profile = rules_setup(tmp_path, monkeypatch)
     served = Served(monkeypatch)
     result = runner.invoke(
-        app, ["dashboard", "--db", str(database), "--profile", str(profile), "--port", port]
+        app,
+        [
+            "dashboard",
+            "--db",
+            str(database),
+            "--profile",
+            str(profile),
+            "--rubric",
+            str(tmp_path / "rubric.yaml"),
+            "--port",
+            port,
+        ],
     )
     assert result.exit_code == 2
     assert served.apps == []
@@ -657,7 +705,7 @@ def test_real_server_answers_on_the_given_socket_and_names_no_server_software(
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     port = listener.getsockname()[1]
-    application = create_app(database, load_profile(profile), port=port)
+    application = create_app(database, load_profile(profile), RUBRIC, port=port)
     server = cli.make_server(application)
     thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
     thread.start()
@@ -698,8 +746,8 @@ def test_dashboard_stopped_with_ctrl_c_ends_without_an_error(
 
 
 JUDGE_PROFILE = PROFILE_TEXT + "skills: [Python]\n"
-NO_ANSWER = Answer(
-    decision="no", reasons=["Needs five years of Rust."], matched=[], missing=["Rust"]
+WEAK_ANSWER = Answer(
+    points=points(2, 1, 1), reasons=["Needs five years of Rust."], matched=[], missing=["Rust"]
 )
 
 
@@ -714,7 +762,7 @@ def judge_setup(
     profile.write_text(JUDGE_PROFILE)
     asked: list[str] = []
 
-    def make_judge(model: str) -> FakeJudge:
+    def make_judge(model: str, rubric: Rubric) -> FakeJudge:
         asked.append(model)
         if isinstance(judge, Exception):
             raise judge
@@ -727,31 +775,35 @@ def judge_setup(
 
 
 def judge_command(database: Path, profile: Path, *extra: str) -> tuple[int, list[str]]:
-    result = runner.invoke(app, ["judge", "--db", str(database), "--profile", str(profile), *extra])
+    rubric = profile.parent / "rubric.yaml"
+    if not rubric.exists():
+        rubric.write_text(RUBRIC_TEXT)
+    options = ["--db", str(database), "--profile", str(profile), "--rubric", str(rubric)]
+    result = runner.invoke(app, ["judge", *options, *extra])
     return result.exit_code, result.output.splitlines()
 
 
-def verdict_rows(database: Path) -> int:
+def score_rows(database: Path) -> int:
     with Store(database) as store:
-        return store.dump().count('INSERT INTO "verdicts"')
+        return store.dump().count('INSERT INTO "scores"')
 
 
-def test_judge_gives_every_passing_group_one_verdict_and_prints_a_line_each(
+def test_judge_gives_every_passing_group_one_score_and_prints_a_line_each(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fake = FakeJudge({"Junior Data Engineer": NO_ANSWER})
+    fake = FakeJudge({"Junior Data Engineer": WEAK_ANSWER})
     database, profile, asked = judge_setup(tmp_path, monkeypatch, fake)
     code, lines = judge_command(database, profile)
     assert code == 0
     assert lines == [
-        "yes  Northwind Robotics | Platform Engineer",
-        "no   Northwind Robotics | Junior Data Engineer",
-        "yes 1, no 1, failed 0, waiting 0",
+        " 100 Northwind Robotics | Platform Engineer",
+        "  13 Northwind Robotics | Junior Data Engineer",
+        "scored 2, failed 0, waiting 0",
     ]
     assert asked == [DEFAULT_MODEL]
     # The rules ran first, the group of two linked postings was judged once.
     assert [called.title for called in fake.calls] == ["Platform Engineer", "Junior Data Engineer"]
-    assert verdict_rows(database) == 2
+    assert score_rows(database) == 2
     assert not any("Rust" in line for line in lines)
 
 
@@ -760,7 +812,7 @@ def test_second_judge_run_judges_nothing(tmp_path: Path, monkeypatch: pytest.Mon
     database, profile, _ = judge_setup(tmp_path, monkeypatch, fake)
     judge_command(database, profile)
     code, lines = judge_command(database, profile)
-    assert (code, lines) == (0, ["yes 0, no 0, failed 0, waiting 0"])
+    assert (code, lines) == (0, ["scored 0, failed 0, waiting 0"])
     assert len(fake.calls) == 2
 
 
@@ -785,11 +837,11 @@ def test_judge_limit_and_the_next_run(tmp_path: Path, monkeypatch: pytest.Monkey
     code, lines = judge_command(database, profile, "--limit", "1")
     assert code == 0
     assert lines == [
-        "yes  Northwind Robotics | Platform Engineer",
-        "yes 1, no 0, failed 0, waiting 1",
+        " 100 Northwind Robotics | Platform Engineer",
+        "scored 1, failed 0, waiting 1",
     ]
     _, lines = judge_command(database, profile, "--limit", "1")
-    assert lines[0] == "yes  Northwind Robotics | Junior Data Engineer"
+    assert lines[0] == " 100 Northwind Robotics | Junior Data Engineer"
 
 
 def test_judge_refuses_a_limit_below_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -806,7 +858,7 @@ def test_judge_dry_run_counts_and_asks_for_no_judge(
     code, lines = judge_command(database, profile, "--dry-run")
     assert (code, lines) == (0, ["2 postings wait to be judged"])
     assert asked == []
-    assert verdict_rows(database) == 0
+    assert score_rows(database) == 0
     judge_command(database, profile, "--limit", "1")
     assert judge_command(database, profile, "--dry-run")[1] == ["1 posting waits to be judged"]
 
@@ -820,7 +872,7 @@ def test_judge_that_cannot_start_stops_before_any_posting(
     assert code == 1
     assert lines == ["ANTHROPIC_API_KEY is set. Run `unset ANTHROPIC_API_KEY`."]
     assert len(asked) == 1
-    assert verdict_rows(database) == 0
+    assert score_rows(database) == 0
 
 
 def test_judge_prints_a_failed_call_with_its_fixed_word_and_goes_on(
@@ -832,8 +884,8 @@ def test_judge_prints_a_failed_call_with_its_fixed_word_and_goes_on(
     assert code == 0
     assert lines == [
         "fail Northwind Robotics | Platform Engineer (timeout)",
-        "yes  Northwind Robotics | Junior Data Engineer",
-        "yes 1, no 0, failed 1, waiting 1",
+        " 100 Northwind Robotics | Junior Data Engineer",
+        "scored 1, failed 1, waiting 1",
     ]
 
 
@@ -861,7 +913,7 @@ def test_judge_stops_after_three_failures_in_a_row_with_exit_code_one(
     code, lines = judge_command(database, profile)
     assert code == 1
     assert lines[-2:] == [
-        "yes 0, no 0, failed 3, waiting 4",
+        "scored 0, failed 3, waiting 4",
         "Stopped: three calls failed in a row.",
     ]
     assert len(fake.calls) == 3
@@ -886,11 +938,11 @@ def test_judge_stops_at_once_at_a_reached_limit_with_exit_code_one(
     code, lines = judge_command(database, profile)
     assert code == 1
     assert lines == [
-        "yes  Northwind Robotics | Platform Engineer",
-        "yes 1, no 0, failed 0, waiting 1",
+        " 100 Northwind Robotics | Platform Engineer",
+        "scored 1, failed 0, waiting 1",
         message,
     ]
-    assert verdict_rows(database) == 1
+    assert score_rows(database) == 1
 
 
 def test_judge_needs_a_profile_and_an_existing_database(
@@ -911,7 +963,7 @@ def test_judge_needs_a_profile_and_an_existing_database(
 def test_real_judge_is_checked_before_it_is_made(monkeypatch: pytest.MonkeyPatch) -> None:
     checks: list[str] = []
     monkeypatch.setattr(cli, "check_ready", lambda: checks.append("checked"))
-    judge = cli.make_judge("model-b")
+    judge = cli.make_judge("model-b", RUBRIC)
     assert checks == ["checked"]
     assert isinstance(judge, ClaudeCodeJudge)
     assert judge.model == "model-b"
@@ -927,6 +979,35 @@ def test_judge_refuses_a_profile_without_roles_and_skills_before_any_call(
     assert "roles" in lines[0] and "skills" in lines[0]
     assert "config/profile.example.yaml" in lines[0]
     assert asked == []
-    assert verdict_rows(database) == 0
+    assert score_rows(database) == 0
     profile.write_text(PROFILE_TEXT + "roles: [data engineer]\n")
     assert judge_command(database, profile)[0] == 0
+
+
+def test_new_weights_judge_nothing_again_and_a_new_description_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeJudge()
+    database, profile, _ = judge_setup(tmp_path, monkeypatch, fake)
+    judge_command(database, profile)
+    rubric = tmp_path / "rubric.yaml"
+    rubric.write_text(RUBRIC_TEXT.replace("weight: 50", "weight: 5"))
+    judge_command(database, profile)
+    assert len(fake.calls) == 2
+    rubric.write_text(RUBRIC_TEXT.replace("How close the work is", "Whether the work is close"))
+    judge_command(database, profile)
+    assert len(fake.calls) == 4
+
+
+@pytest.mark.parametrize("command", ["judge", "dashboard"])
+def test_a_command_that_needs_the_rubric_stops_without_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    database, profile, asked = judge_setup(tmp_path, monkeypatch)
+    served = Served(monkeypatch)
+    missing = tmp_path / "none.yaml"
+    options = ["--db", str(database), "--profile", str(profile), "--rubric", str(missing)]
+    result = runner.invoke(app, [command, *options])
+    assert result.exit_code == 1
+    assert result.output.splitlines() == [f"{missing}: not found."]
+    assert asked == [] and served.apps == []

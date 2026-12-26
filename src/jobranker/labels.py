@@ -19,7 +19,7 @@ def shuffled(groups: Sequence[StoredPosting]) -> list[StoredPosting]:
     """These jobs in a mixed order that is the same on every call.
 
     Newest first would fill the set with the jobs of the last days, and any order by a
-    verdict or a decision would let the judge or an earlier choice pick what gets rated.
+    score or a decision would let the judge or an earlier choice pick what gets rated.
     The order follows a hash of the row number, which knows nothing about the job.
     """
     return sorted(groups, key=lambda stored: hashlib.sha256(str(stored.id).encode()).digest())

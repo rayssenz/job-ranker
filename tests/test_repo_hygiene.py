@@ -12,6 +12,7 @@ PRIVATE_PATHS = [
     "config/companies.yaml",
     "searches.yaml",
     "config/searches.yaml",
+    "config/rubric.yaml",
     ".env",
     ".env.local",
     "nested/.env",
@@ -30,6 +31,7 @@ PUBLIC_PATHS = [
     ".env.example",
     "evals/cases.jsonl",
     "src/jobranker/cli.py",
+    "src/jobranker/rubric.yaml",
     "docs/database.md",
 ]
 
@@ -37,6 +39,8 @@ PUBLIC_PATHS = [
 def is_private(path: str) -> bool:
     *folders, name = path.split("/")
     if "data" in folders or name.endswith(".db"):
+        return True
+    if path == "config/rubric.yaml":
         return True
     if name in ("profile.yaml", "companies.yaml", "searches.yaml", ".env"):
         return True

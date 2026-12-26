@@ -12,9 +12,9 @@ In scope
 
 - Collect postings from public job feeds for a configured list of companies, and from one search source for a configured list of searches.
 - Drop postings that cannot fit, using fixed rules, with a reason for each drop.
-- Have Claude judge the rest: yes or no, with reasons.
-- Send a short list of new yes postings to Telegram through a Hermes agent.
-- Measure agreement with hand-made marks, publish a report, and fail CI when quality drops.
+- Have Claude score the rest: points per criterion and a total, with reasons.
+- Send a short list of new postings with the highest totals to Telegram through a Hermes agent.
+- Measure how well the order matches ratings given by hand, publish a report, and fail CI when quality drops.
 
 Out of scope
 
@@ -68,7 +68,7 @@ The same job can arrive from a company feed and from the search source. A new po
 
 ### Storage
 
-One SQLite file, `data/ranker.db`, holds postings, rule results, verdicts and run logs. It is not committed. Milestone 1 creates the tables for postings, posting versions and the run log. Milestone 2 adds the rule results. Milestone 3 adds the decisions. Milestone 4 adds the verdicts. An older database is upgraded in place when it is opened.
+One SQLite file, `data/ranker.db`, holds postings, rule results, scores and run logs. It is not committed. Milestone 1 creates the tables for postings, posting versions and the run log. Milestone 2 adds the rule results. Milestone 3 adds the decisions. Milestone 4 adds the verdicts, which the scores replace. An older database is upgraded in place when it is opened.
 
 ### Profile
 
@@ -82,11 +82,11 @@ The rules are pure functions over a posting and the profile. They check for a pl
 
 `jobrank dashboard` applies the rules, starts a web application on `127.0.0.1` and opens it in the browser. Postings collected while it runs get their rule results at the next page request. The milestone 3 spec and decision record 0009 have the details.
 
-Four tabs, the first three with their count. "To review" shows the groups of linked postings that passed the rules and have no decision, newest first, fifty per page, with a switch for student and junior titles and a search over title, company and location. "Applied" and "Not for me" show the decided groups. "Runs" shows the last ten runs and the sources that the latest run did not collect.
+Four tabs, the first three with their count. "To review" shows the groups of linked postings that passed the rules and have no decision, highest total first and then newest, fifty per page, with a switch for student and junior titles and a search over title, company and location. "Applied" and "Not for me" show the decided groups. "Runs" shows the last ten runs and the sources that the latest run did not collect.
 
 A card has two decisions, "Applied" and "Not for me", and the decided tabs have "Undo". A decision is stored with the posting that was shown and counts for its whole group. A decided group stays in its tab when it no longer passes the rules, so a change of the profile removes no application from the list.
 
-A card with a verdict shows "Fits" or "Does not fit" and the reasons, and a card without one says "Not judged yet". A switch "Only yes" keeps the yes cards and orders them by fewest missing requirements. It is off when the dashboard opens, so a no hides nothing. The dashboard only reads verdicts and never starts a judging run.
+A card with a score shows the total, the points per criterion and the reasons, and a card without one says "No score yet" and comes last. No card is hidden for its total. The dashboard only reads scores and never starts a judging run.
 
 The application shows text from third parties and changes stored data. Every text is escaped when the page is built. A posting link is shown only when it is a plain `http` or `https` address. A request is served only when its `Host` names this machine and the port of this start. A request that changes data needs a `POST`, a token that is new at each start, and no foreign `Origin`. Every answer carries a content security policy and the headers that forbid framing and type guessing. The framework's automatic API pages are off.
 
@@ -102,11 +102,11 @@ Before the first call the command checks that no variable is set that would lead
 
 `FakeJudge` is for unit tests.
 
-The answer has a `decision` (yes or no), `reasons`, and `matched` and `missing` requirement lists. Pass/fail is used instead of a 1 to 5 score because adjacent scores are subjective and need more data to measure.
+The answer has `points`, one number from 1 to 5 per criterion of the rubric, `src/jobranker/rubric.yaml`, with `reasons`, and `matched` and `missing` requirement lists. The program works out the total from the weights in that file. Decision record 0012 has the reasons and replaces the earlier choice of yes or no.
 
 ### Shortlist
 
-The shortlist holds the new yes postings, ordered by fewest missing requirements and then by newest. By default it keeps the top 5. The output is text, one block per posting with the reason and the link. On a day with nothing new, nothing is sent.
+The shortlist holds the new postings with a score, ordered by total and then by newest. By default it keeps the top 5. The output is text, one block per posting with the reason and the link. On a day with nothing new, nothing is sent.
 
 ### Delivery
 
@@ -126,10 +126,10 @@ A run judges at most 40 postings by default. A judge failure stores nothing, so 
 - The target is about 200 ratings. Within each fit value, every third posting goes to the held-out set `test` and the others to `dev`. The prompt is tuned only on `dev`.
 - `evaluate --live` judges every case and writes the public recording `evals/recordings/<prompt-version>.jsonl`, a private full recording under `data/`, and `evals/report.md`. It runs locally.
 - `evaluate --replay` recomputes the metrics from the recording. It runs in CI.
-- Metrics: agreement, precision and recall of yes, a confusion table, per-slice results, cases marked yes that the rules dropped, and tokens, duration and notional cost per case.
+- Metrics: NDCG@10, precision@10 and a rank correlation of the total with the fit, per-slice results, cases with a high fit that the rules dropped, and tokens, duration and notional cost per case.
 - Staleness check: the recording stores a hash of the prompt and of the cases. CI fails if either changed without a new recording.
 - CI gates on the development split. The held-out split is reported and looked at only when a milestone closes.
-- The threshold is set after the first baseline run and written into a decision record. With 30 cases, one flipped answer moves agreement by about 3 points, so the report states the sample size next to every figure.
+- The threshold is set after the first baseline run and written into a decision record. With few cases, a change of one posting can move a ranking metric a lot, so the report states the sample size next to every figure.
 
 ## 7. What is public and what is private
 

@@ -54,7 +54,7 @@ class Profile(BaseModel):
 
     @property
     def judge_digest(self) -> str:
-        """A hash of the fields the judge reads. Stored with each verdict."""
+        """A hash of the fields the judge reads. Stored with each score."""
         return self._hash(_JUDGE_FIELDS)
 
     def _hash(self, names: frozenset[str]) -> str:

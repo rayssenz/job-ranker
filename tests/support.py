@@ -6,8 +6,10 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import yaml
 
 from jobranker.config import Company, Search
+from jobranker.rubric import Rubric
 
 SAMPLES = Path(__file__).parent / "samples"
 
@@ -20,6 +22,19 @@ ASHBY = Company(name="Tessellate Systems", feed="ashby", token="tessellate")
 PERSONIO = Company(name="Larkspur Analytics", feed="personio", token="larkspur")
 SEARCH = Search(keywords="machine learning engineer", location="Lisbon")
 TOKEN = "test-token-123"
+
+# The tests use a rubric of their own, so a change of the real one breaks none of them.
+RUBRIC_TEXT = """
+criteria:
+  - {name: role, weight: 50, description: How close the work is to a wanted role.}
+  - {name: skills, weight: 30, description: How many of the requirements are covered.}
+  - {name: level, weight: 20, description: Whether the level is an accepted one.}
+"""
+RUBRIC = Rubric.model_validate(yaml.safe_load(RUBRIC_TEXT))
+
+
+def points(role: int = 5, skills: int = 5, level: int = 5) -> dict[str, int]:
+    return {"role": role, "skills": skills, "level": level}
 
 
 def sample(name: str) -> Any:
