@@ -21,6 +21,6 @@ The default paths were relative, so the program worked only when it was started 
 
 * A folder that is no copy of the repository no longer supplies its files by itself. They are named with options such as `--profile` and `--db`.
 * The program has no login of its own. Every person signs in inside Claude Code with their own account, and their calls count against their own plan.
-* The folder a command uses depends on where it is started. `jobrank init` prints the folder, and a message about a missing file names its full path.
+* The folder a command uses depends on where it is started. `jobrank init` prints the folder, and a message about a missing file in the folder of the user names its full path.
 * A person who works in a copy and also has an installed tool has two separate sets of files.
 * The test of the package needs `uv` and is skipped without it.

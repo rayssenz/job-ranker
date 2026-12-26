@@ -279,9 +279,11 @@ class Store:
     def __init__(self, path: Path) -> None:
         db: sqlite3.Connection | None = None
         try:
-            # A new database is private: only the owner gets access to it and to a new folder.
+            # A new database is private: only the owner gets access to it and to new folders.
             # SQLite gives the files it puts beside the database the same access.
-            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            # One by one, because `parents` ignores the mode for all but the last folder.
+            for folder in reversed([each for each in path.parents if not each.exists()]):
+                folder.mkdir(mode=0o700, exist_ok=True)
             with contextlib.suppress(FileExistsError):
                 os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
             db = sqlite3.connect(path)

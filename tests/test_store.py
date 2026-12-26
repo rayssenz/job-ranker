@@ -945,10 +945,10 @@ def test_stored_verdicts_are_given_even_when_they_no_longer_count(store: Store) 
 def test_other_accounts_cannot_read_a_new_database(tmp_path: Path) -> None:
     before = os.umask(0o022)
     try:
-        path = tmp_path / "data" / "ranker.db"
+        path = tmp_path / "user" / "data" / "ranker.db"
         with Store(path) as store:
             store.save(make_posting(), T1)
-            files = [path.parent, *path.parent.iterdir()]
+            files = [path.parent.parent, path.parent, *path.parent.iterdir()]
             assert [f.name for f in files if stat.S_IMODE(f.stat().st_mode) & 0o077] == []
     finally:
         os.umask(before)
