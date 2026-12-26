@@ -199,3 +199,19 @@ def test_before_init_the_message_names_init(user: Path, command: str) -> None:
     assert result.exit_code == 1
     assert "jobrank init" in result.output
     assert not user.exists()
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="needs an account that can be locked out"
+)
+@pytest.mark.parametrize("command", ["collect", "rules", "labels", "dashboard"])
+def test_a_folder_of_another_account_gives_a_short_message(user: Path, command: str) -> None:
+    user.mkdir(mode=0o000)
+    try:
+        result = runner.invoke(app, [command])
+    finally:
+        user.chmod(0o700)
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "PermissionError" in result.output
+    assert len(result.output.splitlines()) == 1

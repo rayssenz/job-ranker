@@ -40,7 +40,7 @@ jobrank dashboard
 
 The files are in `~/.jobranker`, on Windows in `%APPDATA%\jobranker`. This is called the Job Ranker folder below.
 
-A command started inside a copy of this repository uses the files of that copy instead. No file is moved between the two. Options such as `--profile` and `--db` name another file for one run.
+A command started inside a copy of this repository uses the files of that copy instead, as long as the copy belongs to your account. No file is moved between the two. Options such as `--profile` and `--db` name another file for one run.
 
 `uv tool uninstall jobranker` removes the program and leaves the Job Ranker folder alone.
 

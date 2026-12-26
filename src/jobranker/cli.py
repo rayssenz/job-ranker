@@ -3,6 +3,7 @@
 import contextlib
 import os
 import socket
+import stat
 import time
 import webbrowser
 from datetime import timedelta
@@ -210,13 +211,23 @@ NOTHING_PASSED = "No posting passed the rules."
 MAX_DAYS = 36500
 
 
+def _require_database(db: Path) -> None:
+    """Refuse a missing file. Opening it would create it, which hides a mistyped path."""
+    try:
+        found = stat.S_ISREG(db.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        found = False
+    except OSError as error:
+        raise StoreError(f"{db}: cannot be read ({type(error).__name__})") from None
+    if not found:
+        raise StoreError(f"{db}: not found. Run `jobrank collect` first.")
+
+
 def _open(profile: Path, db: Path) -> tuple[Profile, Store]:
     """Load the profile and open the store, or stop with a short message."""
     try:
         loaded = load_profile(profile)
-        # Opening a missing file would create it, which hides a mistyped path.
-        if not db.is_file():
-            raise StoreError(f"{db}: not found. Run `jobrank collect` first.")
+        _require_database(db)
         return loaded, Store(db)
     except (ProfileError, StoreError) as error:
         typer.echo(str(error), err=True)
@@ -273,9 +284,7 @@ def list_command(
 def _open_store(db: Path) -> Store:
     """Open the store, or stop with a short message."""
     try:
-        # Opening a missing file would create it, which hides a mistyped path.
-        if not db.is_file():
-            raise StoreError(f"{db}: not found. Run `jobrank collect` first.")
+        _require_database(db)
         return Store(db)
     except StoreError as error:
         typer.echo(str(error), err=True)

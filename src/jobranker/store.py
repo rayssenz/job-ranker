@@ -284,6 +284,12 @@ class Store:
             # One by one, because `parents` ignores the mode for all but the last folder.
             for folder in reversed([each for each in path.parents if not each.exists()]):
                 folder.mkdir(mode=0o700, exist_ok=True)
+            if path.is_symlink() and not path.exists():
+                # Following the link would start an empty database while the real one is away.
+                raise StoreError(
+                    f"{path} is a link to a file that cannot be found."
+                    " Connect the disk it is on, or remove the link."
+                )
             with contextlib.suppress(FileExistsError):
                 os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
             db = sqlite3.connect(path)

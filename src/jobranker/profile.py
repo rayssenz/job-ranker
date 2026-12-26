@@ -67,10 +67,12 @@ class Profile(BaseModel):
 
 def load_profile(path: Path) -> Profile:
     """Read the profile, or raise `ProfileError` with a message that is safe to print."""
-    if not path.exists():
-        raise ProfileError(f"{path}: not found. Run `jobrank init`, then fill in the profile.")
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+    except (FileNotFoundError, NotADirectoryError):
+        raise ProfileError(
+            f"{path}: not found. Run `jobrank init`, then fill in the profile."
+        ) from None
     except (OSError, UnicodeDecodeError) as error:
         raise ProfileError(f"{path}: cannot be read ({type(error).__name__})") from None
     except (yaml.YAMLError, ValueError) as error:

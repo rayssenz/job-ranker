@@ -952,3 +952,17 @@ def test_other_accounts_cannot_read_a_new_database(tmp_path: Path) -> None:
             assert [f.name for f in files if stat.S_IMODE(f.stat().st_mode) & 0o077] == []
     finally:
         os.umask(before)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need a special right on Windows")
+def test_a_link_to_a_missing_database_creates_nothing(tmp_path: Path) -> None:
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    path = tmp_path / "ranker.db"
+    path.symlink_to(disk / "ranker.db")
+    with pytest.raises(StoreError, match="link to a file that cannot be found"):
+        Store(path)
+    assert list(disk.iterdir()) == []
+    # Once the disk is back, the same link works.
+    Store(disk / "ranker.db").close()
+    Store(path).close()

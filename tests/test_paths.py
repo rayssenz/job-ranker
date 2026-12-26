@@ -93,3 +93,34 @@ def test_the_user_folder_is_in_the_home_folder(
     monkeypatch.setenv("APPDATA", str(tmp_path))
     assert paths.user_folder().parent == tmp_path
     assert paths.user_folder().name in (".jobranker", "jobranker")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no such owners")
+@pytest.mark.parametrize("planted", [".", "src/jobranker/cli.py"])
+def test_a_copy_of_another_account_is_not_used(
+    tmp_path: Path, elsewhere: Path, monkeypatch: pytest.MonkeyPatch, planted: str
+) -> None:
+    # Its searches would run on the Apify token of the person who starts the command.
+    make_copy(elsewhere)
+    below = elsewhere / "below"
+    below.mkdir()
+    real = os.stat
+    theirs = real(elsewhere / planted).st_ino
+
+    def other_owner(path: Any, *args: Any, **options: Any) -> os.stat_result:
+        found = real(path, *args, **options)
+        if found.st_ino != theirs:
+            return found
+        return os.stat_result([*found[:4], found.st_uid + 1, *found[5:]])
+
+    monkeypatch.setattr(os, "stat", other_owner)
+    assert paths.folder() == tmp_path / "user"
+    monkeypatch.chdir(below)
+    assert paths.folder() == tmp_path / "user"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no permission bits")
+def test_a_shared_folder_such_as_tmp_is_not_a_copy(tmp_path: Path, elsewhere: Path) -> None:
+    make_copy(elsewhere)
+    elsewhere.chmod(0o1777)
+    assert paths.folder() == tmp_path / "user"

@@ -10,7 +10,7 @@ The default paths were relative, so the program worked only when it was started 
 ## Decision
 
 * An installed copy keeps the profile, the configuration, the token file and the database in one folder per user: `~/.jobranker`, on Windows `jobranker` in the application data folder. The layout inside is the one of the repository.
-* A command started in a copy of the repository, or in a folder below it, uses the files of the copy. No other folder counts. A name such as `config/companies.yaml` can belong to another program, and private files would then end up in its folder.
+* A command started in a copy of the repository, or in a folder below it, uses the files of the copy. The copy has to belong to the account that runs the command and must not be a shared folder such as `/tmp`, because another account could plant one there. No other folder counts. A name such as `config/companies.yaml` can belong to another program, and private files would then end up in its folder.
 * No file is moved or copied between the two places.
 * `jobrank init` creates the missing files from examples inside the package and an empty database. It opens each file in a mode that fails when the name is taken, so it cannot overwrite one, and it removes a file that it could not finish. Only the owner can read the new files and the folder of the user, also when that folder existed before.
 * The example searches are switched off, because every search is billed.

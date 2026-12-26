@@ -57,10 +57,10 @@ class Search(BaseModel):
 
 
 def _entries(path: Path, key: str) -> list[Any]:
-    if not path.exists():
-        return []
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+    except (FileNotFoundError, NotADirectoryError):
+        return []
     except (OSError, UnicodeDecodeError) as error:
         raise ConfigError(f"{path}: cannot be read ({type(error).__name__})") from None
     except (yaml.YAMLError, ValueError) as error:
@@ -136,11 +136,11 @@ def read_token(environ: Mapping[str, str], env_file: Path) -> str | None:
     value = environ.get(TOKEN_VARIABLE, "").strip()
     if value:
         return value
-    if not env_file.is_file():
-        return None
     # utf-8-sig also reads a file that starts with a byte order mark.
     try:
         lines = env_file.read_text(encoding="utf-8-sig").splitlines()
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+        return None
     except (OSError, UnicodeDecodeError) as error:
         raise ConfigError(f"{env_file}: cannot be read ({type(error).__name__})") from None
     for line in lines:
