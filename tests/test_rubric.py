@@ -4,9 +4,8 @@ from pathlib import Path
 import pytest
 from support import RUBRIC, RUBRIC_TEXT, points
 
-from jobranker.rubric import Rubric, RubricError, load_rubric
-
-ROOT = Path(__file__).resolve().parents[1]
+import jobranker
+from jobranker.rubric import DEFAULT_RUBRIC, Rubric, RubricError, default_rubric, load_rubric
 
 
 def rubric(**weights: int) -> Rubric:
@@ -157,7 +156,25 @@ def test_a_missing_rubric_is_named(tmp_path: Path) -> None:
         load_rubric(tmp_path / "rubric.yaml")
 
 
-def test_the_rubric_of_the_repository_can_be_used() -> None:
-    loaded = load_rubric(ROOT / "config" / "rubric.yaml")
+def test_the_order_of_the_criteria_is_no_change() -> None:
+    turned = Rubric(criteria=RUBRIC.criteria[::-1])
+    assert turned.digest == RUBRIC.digest
+    assert turned.total(points(5, 3, 4)) == RUBRIC.total(points(5, 3, 4)) == 80
+
+
+def test_own_rubric_wins_and_the_one_of_the_package_is_used_without_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert default_rubric() == DEFAULT_RUBRIC
+    own = tmp_path / "config" / "rubric.yaml"
+    own.parent.mkdir()
+    own.write_text(RUBRIC_TEXT)
+    assert load_rubric(default_rubric()) == RUBRIC
+
+
+def test_the_rubric_lies_inside_the_package_and_can_be_used() -> None:
+    assert DEFAULT_RUBRIC.parent == Path(jobranker.__file__).parent
+    loaded = load_rubric(DEFAULT_RUBRIC)
     assert loaded.total(dict.fromkeys(loaded.names, 5)) == 100
     assert loaded.total(dict.fromkeys(loaded.names, 1)) == 0

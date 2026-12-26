@@ -17,7 +17,7 @@ from jobranker.profile import Levels, Profile
 from jobranker.rubric import Rubric
 from jobranker.rules import RULES_VERSION
 from jobranker.screening import apply_rules
-from jobranker.store import Decision, Store
+from jobranker.store import Decision, Store, _judge_input
 from jobranker.web.app import create_app
 
 PORT = 8765
@@ -922,16 +922,17 @@ def test_order_holds_across_pages_and_with_the_switch_and_the_search(db: Path) -
 
 def test_switch_and_search_keep_the_order(db: Path) -> None:
     entry_level_postings(db)
-    judge(db, posting(2, title="Junior Data Engineer"), points(5, 5, 5))
-    judge(db, posting(1, title="Data Engineer"), points(2, 2, 2))
+    # In both lists the older job has the higher total, so the newest first order would fail.
+    judge(db, posting(1, title="Data Engineer"), points(5, 5, 5))
+    judge(db, posting(2, title="Junior Data Engineer"), points(2, 2, 2))
     judge(db, posting(3, title="Working Student ML", location="Porto"), points(1, 1, 1))
     assert titles(page(db, "/?entry=1", profile=JUDGING)) == [
         "Junior Data Engineer",
         "Working Student ML",
     ]
     assert titles(page(db, "/?q=data", profile=JUDGING)) == [
-        "Junior Data Engineer",
         "Data Engineer",
+        "Junior Data Engineer",
     ]
 
 
@@ -950,11 +951,14 @@ def test_new_weights_change_the_total_and_the_order_without_a_new_answer(db: Pat
 def test_an_old_yes_or_no_is_never_shown_as_a_score(db: Path) -> None:
     add(db, posting(1), posting(2))
     connection = sqlite3.connect(db)
+    # The answers are for the text, the profile and the prompt of today, so nothing but their
+    # kind keeps them off the page.
     for number, answer in ((1, "yes"), (2, "no")):
+        read = _judge_input(posting(number).content_hash, posting(number).company)
         connection.execute(
-            "INSERT INTO verdicts VALUES (?, 'i', ?, ?, 'model-a', ?, '[\"Old reason.\"]',"
+            "INSERT INTO verdicts VALUES (?, ?, ?, ?, 'model-a', ?, '[\"Old reason.\"]',"
             " '[]', '[]', 0, 1, 1, 1, 0.0, ?)",
-            (number, JUDGING.judge_digest, PROMPT_VERSION, answer, NOW.isoformat()),
+            (number, read, JUDGING.judge_digest, PROMPT_VERSION, answer, NOW.isoformat()),
         )
     connection.commit()
     connection.close()
@@ -963,6 +967,7 @@ def test_an_old_yes_or_no_is_never_shown_as_a_score(db: Path) -> None:
         card = card_of(page(db, path, profile=JUDGING), title)
         assert total_of(card) is None and points_of(card) == []
         assert "Old reason." not in card
+        assert "Fits" not in card and "Does not fit" not in card and "verdict" not in card
     assert "No score yet" in page(db, profile=JUDGING)
 
 
@@ -1059,3 +1064,31 @@ def test_capped_card_says_why_and_ranks_below_a_good_match(db: Path) -> None:
     assert total_of(card_of(html, "Role 2")) == "40"
     assert "Capped, because of: Level" in card_of(html, "Role 2")
     assert "Capped" not in card_of(html, "Role 1")
+
+
+def test_every_card_lists_the_criteria_in_the_order_of_the_rubric(db: Path) -> None:
+    add(db, posting(1), posting(2))
+    judge(db, posting(1), {"level": 4, "role": 5, "skills": 3})
+    judge(db, posting(2), {"skills": 3, "level": 4, "role": 5})
+    html = page(db, profile=JUDGING)
+    for title in ("Role 1", "Role 2"):
+        assert points_of(card_of(html, title)) == ["Role 5 of 5", "Skills 3 of 5", "Level 4 of 5"]
+
+
+def test_decided_card_says_when_its_score_is_from_before_a_change(db: Path) -> None:
+    good, weak, unscored = scored_postings(db)
+    for item in (good, weak, unscored):
+        decide(db, item, Decision.APPLIED)
+    note = "Older score"
+    assert note not in page(db, "/applied", profile=JUDGING)
+    words = RUBRIC.model_dump()
+    words["criteria"][0]["description"] = "Something else."
+    html = page(db, "/applied", profile=JUDGING, rubric=Rubric.model_validate(words))
+    assert note in card_of(html, "Role 1") and note in card_of(html, "Role 2")
+    assert note not in card_of(html, "Role 3")
+
+
+def test_script_refreshes_the_line_about_jobs_without_a_score(db: Path) -> None:
+    # A decision changes how many are left, and the list itself is not loaded again.
+    script = site(db).get("/static/dashboard.js").text
+    assert '".unscored"' in script

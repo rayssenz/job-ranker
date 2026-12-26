@@ -8,7 +8,7 @@ The judge answers yes or no. Postings with the same answer cannot be put in an o
 
 ## What changes
 
-- The judge gives 1 to 5 points for each criterion of `config/rubric.yaml`, with the reasons and the requirement lists it gave before.
+- The judge gives 1 to 5 points for each criterion of the rubric, `src/jobranker/rubric.yaml`, with the reasons and the requirement lists it gave before.
 - The program works out a total from 0 to 100 with the weights of that file. Decision record 0012 has the formula. Example with the weights 50, 30 and 20: role 5, skills 3 and level 4 give 50 + 15 + 15 = 80.
 - With 1 point for skills or level the total is at most 40, and the card names the criterion that capped it.
 - An answer with a missing criterion, one too many, or points outside 1 to 5 is a failed call and stores nothing.

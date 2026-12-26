@@ -471,10 +471,14 @@ main {
   white-space: nowrap;
 }
 
-.capped {
+.capped,
+.older {
   flex: 1 1 100%;
   margin: 0;
   font-size: 15px;
+}
+
+.capped {
   font-weight: 700;
 }
 

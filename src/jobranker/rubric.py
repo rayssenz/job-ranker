@@ -21,6 +21,9 @@ from pydantic import (
 from jobranker.config import Text
 from jobranker.models import POINTS
 
+# The rubric that comes with the program, and the place of a person's own one.
+DEFAULT_RUBRIC = Path(__file__).with_name("rubric.yaml")
+OWN_RUBRIC = Path("config/rubric.yaml")
 FULL_TOTAL = 100
 MAX_CRITERIA = 10
 
@@ -64,7 +67,8 @@ class Rubric(BaseModel):
         The weights, the dealbreakers and the cap are left out: the judge does not see them,
         and they change how stored points add up and not the points.
         """
-        read = [[criterion.name, criterion.description] for criterion in self.criteria]
+        # Sorted, so that moving a criterion in the file makes no score stale.
+        read = sorted([criterion.name, criterion.description] for criterion in self.criteria)
         return hashlib.sha256(json.dumps(read).encode()).hexdigest()
 
     def total(self, points: Mapping[str, int]) -> int | None:
@@ -99,6 +103,11 @@ class Rubric(BaseModel):
         gained = sum(c.weight * (points[c.name] - lowest) for c in self.criteria)
         possible = sum(c.weight for c in self.criteria) * (highest - lowest)
         return (2 * FULL_TOTAL * gained + possible) // (2 * possible)
+
+
+def default_rubric() -> Path:
+    """The rubric in the current folder when there is one, else the one of the package."""
+    return OWN_RUBRIC if OWN_RUBRIC.is_file() else DEFAULT_RUBRIC
 
 
 def load_rubric(path: Path) -> Rubric:

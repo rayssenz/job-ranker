@@ -23,7 +23,7 @@ PERSONIO = Company(name="Larkspur Analytics", feed="personio", token="larkspur")
 SEARCH = Search(keywords="machine learning engineer", location="Lisbon")
 TOKEN = "test-token-123"
 
-# The tests use a rubric of their own, so a change of config/rubric.yaml breaks none of them.
+# The tests use a rubric of their own, so a change of the real one breaks none of them.
 RUBRIC_TEXT = """
 criteria:
   - {name: role, weight: 50, description: How close the work is to a wanted role.}

@@ -14,7 +14,7 @@ In scope
 - Drop postings that cannot fit, using fixed rules, with a reason for each drop.
 - Have Claude score the rest: points per criterion and a total, with reasons.
 - Send a short list of new postings with the highest totals to Telegram through a Hermes agent.
-- Measure agreement with hand-made marks, publish a report, and fail CI when quality drops.
+- Measure how well the order matches ratings given by hand, publish a report, and fail CI when quality drops.
 
 Out of scope
 
@@ -102,7 +102,7 @@ Before the first call the command checks that no variable is set that would lead
 
 `FakeJudge` is for unit tests.
 
-The answer has `points`, one number from 1 to 5 per criterion of `config/rubric.yaml`, with `reasons`, and `matched` and `missing` requirement lists. The program works out the total from the weights in that file. Decision record 0012 has the reasons and replaces the earlier choice of yes or no.
+The answer has `points`, one number from 1 to 5 per criterion of the rubric, `src/jobranker/rubric.yaml`, with `reasons`, and `matched` and `missing` requirement lists. The program works out the total from the weights in that file. Decision record 0012 has the reasons and replaces the earlier choice of yes or no.
 
 ### Shortlist
 
@@ -129,7 +129,7 @@ A run judges at most 40 postings by default. A judge failure stores nothing, so 
 - Metrics: NDCG@10, precision@10 and a rank correlation of the total with the fit, per-slice results, cases with a high fit that the rules dropped, and tokens, duration and notional cost per case.
 - Staleness check: the recording stores a hash of the prompt and of the cases. CI fails if either changed without a new recording.
 - CI gates on the development split. The held-out split is reported and looked at only when a milestone closes.
-- The threshold is set after the first baseline run and written into a decision record. With 30 cases, one flipped answer moves agreement by about 3 points, so the report states the sample size next to every figure.
+- The threshold is set after the first baseline run and written into a decision record. With few cases, a change of one posting can move a ranking metric a lot, so the report states the sample size next to every figure.
 
 ## 7. What is public and what is private
 

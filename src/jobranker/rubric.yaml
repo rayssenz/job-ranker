@@ -1,5 +1,6 @@
-# How the judge gives points, and how much each criterion counts. This file is committed and
-# holds nothing private. What a person wants stays in profile.yaml.
+# How the judge gives points, and how much each criterion counts. This file comes with the
+# program and holds nothing private. What a person wants stays in profile.yaml. A copy at
+# config/rubric.yaml is used in place of this file.
 #
 # The judge gives 1 to 5 points for each criterion. The program works out the total from 0 to
 # 100 with the weights: all 1s is 0, all 5s is 100. Role 5, skills 3 and level 4 is

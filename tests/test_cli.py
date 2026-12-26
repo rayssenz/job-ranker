@@ -344,6 +344,7 @@ def rules_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, 
     monkeypatch.setattr(cli, "make_client", no_requests)
     database, profile = tmp_path / "ranker.db", tmp_path / "profile.yaml"
     profile.write_text(PROFILE_TEXT)
+    (tmp_path / "rubric.yaml").write_text(RUBRIC_TEXT)
     rows = [
         ("1", "Junior Data Engineer", "Lisbon", datetime(2026, 11, 10, tzinfo=UTC)),
         ("2", "Senior Data Engineer", "Lisbon", datetime(2026, 11, 11, tzinfo=UTC)),
@@ -543,7 +544,10 @@ class Served:
 
 
 def dashboard(database: Path, profile: Path, port: int, *extra: str) -> list[str]:
-    return run_command("dashboard", database, profile, "--port", str(port), *extra)
+    rubric = str(profile.parent / "rubric.yaml")
+    return run_command(
+        "dashboard", database, profile, "--rubric", rubric, "--port", str(port), *extra
+    )
 
 
 def test_dashboard_applies_the_rules_and_serves_on_this_machine_only(
@@ -598,7 +602,18 @@ def test_dashboard_stops_when_the_profile_is_missing(
     database, profile = rules_setup(tmp_path, monkeypatch)
     served = Served(monkeypatch)
     profile.unlink()
-    result = runner.invoke(app, ["dashboard", "--db", str(database), "--profile", str(profile)])
+    result = runner.invoke(
+        app,
+        [
+            "dashboard",
+            "--db",
+            str(database),
+            "--profile",
+            str(profile),
+            "--rubric",
+            str(tmp_path / "rubric.yaml"),
+        ],
+    )
     assert result.exit_code == 1
     assert "config/profile.example.yaml" in result.output
     assert "Traceback" not in result.output
@@ -611,7 +626,18 @@ def test_dashboard_stops_when_the_database_is_missing_and_does_not_create_it(
     _, profile = rules_setup(tmp_path, monkeypatch)
     served = Served(monkeypatch)
     missing = tmp_path / "typo" / "ranker.db"
-    result = runner.invoke(app, ["dashboard", "--db", str(missing), "--profile", str(profile)])
+    result = runner.invoke(
+        app,
+        [
+            "dashboard",
+            "--db",
+            str(missing),
+            "--profile",
+            str(profile),
+            "--rubric",
+            str(tmp_path / "rubric.yaml"),
+        ],
+    )
     assert result.exit_code == 1
     assert "jobrank collect" in result.output
     assert not missing.parent.exists()
@@ -629,7 +655,17 @@ def test_dashboard_stops_when_the_port_is_taken(
         port = taken.getsockname()[1]
         result = runner.invoke(
             app,
-            ["dashboard", "--db", str(database), "--profile", str(profile), "--port", str(port)],
+            [
+                "dashboard",
+                "--db",
+                str(database),
+                "--profile",
+                str(profile),
+                "--rubric",
+                str(tmp_path / "rubric.yaml"),
+                "--port",
+                str(port),
+            ],
         )
     assert result.exit_code == 1
     assert "--port" in result.output and str(port) in result.output
@@ -645,7 +681,18 @@ def test_dashboard_refuses_a_port_that_is_no_port(
     database, profile = rules_setup(tmp_path, monkeypatch)
     served = Served(monkeypatch)
     result = runner.invoke(
-        app, ["dashboard", "--db", str(database), "--profile", str(profile), "--port", port]
+        app,
+        [
+            "dashboard",
+            "--db",
+            str(database),
+            "--profile",
+            str(profile),
+            "--rubric",
+            str(tmp_path / "rubric.yaml"),
+            "--port",
+            port,
+        ],
     )
     assert result.exit_code == 2
     assert served.apps == []

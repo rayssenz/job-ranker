@@ -69,7 +69,7 @@ The command sends each posting, the names and descriptions of the criteria, and 
 
 ### Criteria and weights
 
-`config/rubric.yaml` lists the criteria with a description and a weight each. The file is committed and holds nothing private.
+`src/jobranker/rubric.yaml` lists the criteria with a description and a weight each. It comes with the program and holds nothing private. For a rubric of your own, copy it to `config/rubric.yaml`, which is then used in its place and is ignored by git.
 
 - The judge sees the names and the descriptions, not the weights. It gives points and no total.
 - The program works out the total: all 1s is 0, all 5s is 100, and the weights say how much each criterion adds. With the weights 50, 30 and 20, the points 5, 3 and 4 give 50 + 15 + 15 = 80.

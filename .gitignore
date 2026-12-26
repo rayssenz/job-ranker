@@ -1,6 +1,7 @@
 profile.yaml
 companies.yaml
 searches.yaml
+config/rubric.yaml
 data/
 .env
 .env.*

@@ -27,7 +27,7 @@ from jobranker.labels import TARGET, read_backup, shuffled
 from jobranker.models import Score
 from jobranker.outlining import ClaudeCodeOutliner, Outliner
 from jobranker.profile import EXAMPLE, Profile, ProfileError, load_profile
-from jobranker.rubric import Rubric, RubricError, load_rubric
+from jobranker.rubric import Rubric, RubricError, default_rubric, load_rubric
 from jobranker.rules import RULES_VERSION, Reason
 from jobranker.screening import apply_rules
 from jobranker.sources import linkedin
@@ -147,7 +147,14 @@ def collect_command(
 
 ProfileOption = Annotated[Path, typer.Option(help="Private profile. Not committed.")]
 DatabaseOption = Annotated[Path, typer.Option(help="SQLite file the postings are stored in.")]
-RubricOption = Annotated[Path, typer.Option(help="Criteria and weights of the score.")]
+RubricOption = Annotated[
+    Path,
+    typer.Option(
+        help="Criteria and weights of the score.",
+        default_factory=default_rubric,
+        show_default="config/rubric.yaml, or else the one that comes with the program",
+    ),
+]
 NO_RESULTS = "No rule results for this profile. Run `jobrank rules` first."
 NO_POSTINGS = "No postings are stored. Run `jobrank collect` first."
 NOTHING_PASSED = "No posting passed the rules."
@@ -414,9 +421,9 @@ def _report(rubric: Rubric, stored: StoredPosting, outcome: Score | JudgeFailure
 
 @app.command("judge")
 def judge_command(
+    rubric: RubricOption,
     profile: ProfileOption = Path("profile.yaml"),
     db: DatabaseOption = Path("data/ranker.db"),
-    rubric: RubricOption = Path("config/rubric.yaml"),
     limit: Annotated[
         int, typer.Option(min=1, help="Most postings to judge in this run.")
     ] = DEFAULT_JUDGE_LIMIT,
@@ -496,9 +503,9 @@ def open_browser(address: str) -> None:
 
 @app.command("dashboard")
 def dashboard_command(
+    rubric: RubricOption,
     profile: ProfileOption = Path("profile.yaml"),
     db: DatabaseOption = Path("data/ranker.db"),
-    rubric: RubricOption = Path("config/rubric.yaml"),
     port: Annotated[
         int, typer.Option(min=1024, max=65535, help="Local port the dashboard answers on.")
     ] = DEFAULT_PORT,

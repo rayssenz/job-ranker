@@ -98,6 +98,8 @@ class Card:
     points: tuple[tuple[str, int], ...] = ()
     # The criteria that capped the total, as the card names them.
     capped: str = ""
+    # The posting, the profile, the criteria or the prompt changed since the score was given.
+    older: bool = False
     reasons: tuple[str, ...] = ()
 
 
@@ -163,12 +165,18 @@ def _named(criterion: str) -> str:
 def _card(
     stored: StoredPosting,
     now: datetime,
-    decided_at: datetime | None = None,
+    rubric: Rubric,
     score: Score | None = None,
-    total: int | None = None,
-    capped: Sequence[str] = (),
+    *,
+    decided_at: datetime | None = None,
+    older: bool = False,
 ) -> Card:
     posting = stored.posting
+    points = {} if score is None else score.points
+    # Every card lists the criteria in the order of the rubric, whatever order the judge
+    # answered in. Criteria that the rubric no longer has come last.
+    known = [name for name in rubric.names if name in points]
+    names = known + [name for name in points if name not in known]
     short, cut = view.excerpt(posting.description)
     source = view.SOURCE_NAMES.get(posting.source, posting.source)
     return Card(
@@ -183,9 +191,10 @@ def _card(
         description=posting.description,
         link=view.safe_link(posting.url),
         stamp=None if decided_at is None else f"Applied {_day(decided_at)}",
-        total=total,
-        capped=", ".join(map(_named, capped)),
-        points=() if score is None else tuple((_named(n), p) for n, p in score.points.items()),
+        total=rubric.total(points),
+        capped=", ".join(map(_named, rubric.capped_by(points))),
+        older=older,
+        points=tuple((_named(name), points[name]) for name in names),
         reasons=() if score is None else score.reasons,
     )
 
@@ -333,9 +342,6 @@ def create_app(
         ids = [stored.id for stored in groups]
         return store.current_scores(ids, profile.judge_digest, rubric.digest, PROMPT_VERSION)
 
-    def capped_by(score: Score | None) -> tuple[str, ...]:
-        return () if score is None else rubric.capped_by(score.points)
-
     def totals_of(scored: Mapping[int, Score]) -> dict[int, int]:
         """The total of each posting whose points are for the criteria of this rubric."""
         found = {row: rubric.total(score.points) for row, score in scored.items()}
@@ -386,16 +392,7 @@ def create_app(
                 REVIEW,
                 count=len(groups),
                 words=f"{_noun(len(groups), 'job', 'jobs')} to review",
-                cards=[
-                    _card(
-                        stored,
-                        moment,
-                        score=scored.get(stored.id),
-                        total=totals.get(stored.id),
-                        capped=capped_by(scored.get(stored.id)),
-                    )
-                    for stored in shown
-                ],
+                cards=[_card(stored, moment, rubric, scored.get(stored.id)) for stored in shown],
                 unscored=sum(stored.id not in totals for stored in kept),
                 empty=empty,
                 filters=True,
@@ -420,15 +417,15 @@ def create_app(
             # A decided posting is never judged again, so its last score is shown even when
             # the profile, the rubric or the prompt changed since.
             scored = store.stored_scores([stored.id for stored, _ in groups])
-            totals = totals_of(scored)
+            current = scores(store, [stored for stored, _ in groups])
             cards = [
                 _card(
                     stored,
                     moment,
-                    at if stamped else None,
+                    rubric,
                     scored.get(stored.id),
-                    totals.get(stored.id),
-                    capped_by(scored.get(stored.id)),
+                    decided_at=at if stamped else None,
+                    older=stored.id in scored and stored.id not in current,
                 )
                 for stored, at in groups
             ]

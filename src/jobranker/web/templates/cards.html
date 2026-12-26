@@ -48,6 +48,9 @@
       {% endfor %}
     </ul>
     {% endif %}
+    {% if card.older %}
+    <p class="older">Older score: the job, the profile or the way of scoring changed since.</p>
+    {% endif %}
     {% if card.capped %}
     <p class="capped">Capped, because of: {{ card.capped }}</p>
     {% endif %}

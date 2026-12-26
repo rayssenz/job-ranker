@@ -7,7 +7,7 @@ import pytest
 from support import points
 
 from jobranker.models import Posting, Score
-from jobranker.store import Decision, Outcome, RunSummary, Store, StoreError
+from jobranker.store import Decision, Outcome, RunSummary, Store, StoreError, _judge_input
 
 T1 = datetime(2026, 11, 19, 8, 0, tzinfo=UTC)
 T2 = datetime(2026, 11, 20, 8, 0, tzinfo=UTC)
@@ -978,11 +978,13 @@ def version_7_database(path: Path) -> None:
         store.record_failure(stored, T3)
     connection = sqlite3.connect(path)
     connection.execute("UPDATE labels SET replaced_by = 1 WHERE case_no = 4")
+    # The answers match the postings as they are, so nothing but their kind sets them aside.
     for number, answer in ((1, "yes"), (2, "no")):
+        read = _judge_input(postings[number - 1].content_hash, postings[number - 1].company)
         connection.execute(
-            "INSERT INTO verdicts VALUES (?, 'i', 'judge-a', 1, 'model-a', ?, '[\"Old.\"]',"
+            "INSERT INTO verdicts VALUES (?, ?, 'judge-a', 1, 'model-a', ?, '[\"Old.\"]',"
             " '[]', '[]', 0, 1, 1, 1, 0.0, ?)",
-            (number, answer, T3.isoformat()),
+            (number, read, answer, T3.isoformat()),
         )
     connection.execute("DROP TABLE scores")
     connection.execute("DROP TABLE drafts")
