@@ -1046,3 +1046,16 @@ def test_decided_card_keeps_its_score_after_a_change_of_profile_or_rubric(db: Pa
     card = card_of(page(db, "/applied", profile=JUDGING, rubric=fewer), "Role 1")
     assert total_of(card) is None
     assert points_of(card) == ["Role 5 of 5", "Skills 3 of 5", "Level 4 of 5"]
+
+
+def test_capped_card_says_why_and_ranks_below_a_good_match(db: Path) -> None:
+    add(db, posting(1), posting(2))
+    judge(db, posting(1), points(4, 4, 4))
+    judge(db, posting(2), points(5, 5, 1))
+    fields = RUBRIC.model_dump()
+    fields["criteria"][2]["dealbreaker"] = True
+    html = page(db, profile=JUDGING, rubric=Rubric.model_validate(fields))
+    assert titles(html) == ["Role 1", "Role 2"]
+    assert total_of(card_of(html, "Role 2")) == "40"
+    assert "Capped, because of: Level" in card_of(html, "Role 2")
+    assert "Capped" not in card_of(html, "Role 1")

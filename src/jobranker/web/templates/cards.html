@@ -48,6 +48,9 @@
       {% endfor %}
     </ul>
     {% endif %}
+    {% if card.capped %}
+    <p class="capped">Capped, because of: {{ card.capped }}</p>
+    {% endif %}
     {% if card.reasons %}
     <ul class="reasons">
       {% for reason in card.reasons %}<li>{{ reason }}</li>

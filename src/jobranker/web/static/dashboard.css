@@ -471,6 +471,13 @@ main {
   white-space: nowrap;
 }
 
+.capped {
+  flex: 1 1 100%;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
 .unscored {
   margin: 0 0 18px;
   font-size: 15px;

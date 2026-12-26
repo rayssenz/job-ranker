@@ -73,7 +73,8 @@ The command sends each posting, the names and descriptions of the criteria, and 
 
 - The judge sees the names and the descriptions, not the weights. It gives points and no total.
 - The program works out the total: all 1s is 0, all 5s is 100, and the weights say how much each criterion adds. With the weights 50, 30 and 20, the points 5, 3 and 4 give 50 + 15 + 15 = 80.
-- A new weight changes the totals at the next start of the dashboard, without a call. A new or changed criterion makes every posting wait for the judge again.
+- Skills and level are dealbreakers: with 1 point for either, the total is never above 40 (`dealbreaker_cap`), and the card says so. A rejected level or a required language the profile lacks then cannot rank high.
+- A new weight, dealbreaker or cap changes the totals at the next start of the dashboard, without a call. A new or changed criterion makes every posting wait for the judge again.
 
 Yes and no answers from before the points stay in the database and are shown nowhere. Those postings wait to be scored.
 

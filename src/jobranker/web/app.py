@@ -96,6 +96,8 @@ class Card:
     total: int | None = None
     # Each criterion with its points, or nothing when the posting has no score.
     points: tuple[tuple[str, int], ...] = ()
+    # The criteria that capped the total, as the card names them.
+    capped: str = ""
     reasons: tuple[str, ...] = ()
 
 
@@ -153,10 +155,9 @@ def _minute(moment: datetime) -> str:
     return f"{moment.astimezone():%H:%M}"
 
 
-def _named(item: tuple[str, int]) -> tuple[str, int]:
-    """A criterion as a card names it, with its points."""
-    name, given = item
-    return name.replace("_", " ").capitalize(), given
+def _named(criterion: str) -> str:
+    """A criterion as a card names it."""
+    return criterion.replace("_", " ").capitalize()
 
 
 def _card(
@@ -165,6 +166,7 @@ def _card(
     decided_at: datetime | None = None,
     score: Score | None = None,
     total: int | None = None,
+    capped: Sequence[str] = (),
 ) -> Card:
     posting = stored.posting
     short, cut = view.excerpt(posting.description)
@@ -182,7 +184,8 @@ def _card(
         link=view.safe_link(posting.url),
         stamp=None if decided_at is None else f"Applied {_day(decided_at)}",
         total=total,
-        points=() if score is None else tuple(map(_named, score.points.items())),
+        capped=", ".join(map(_named, capped)),
+        points=() if score is None else tuple((_named(n), p) for n, p in score.points.items()),
         reasons=() if score is None else score.reasons,
     )
 
@@ -330,6 +333,9 @@ def create_app(
         ids = [stored.id for stored in groups]
         return store.current_scores(ids, profile.judge_digest, rubric.digest, PROMPT_VERSION)
 
+    def capped_by(score: Score | None) -> tuple[str, ...]:
+        return () if score is None else rubric.capped_by(score.points)
+
     def totals_of(scored: Mapping[int, Score]) -> dict[int, int]:
         """The total of each posting whose points are for the criteria of this rubric."""
         found = {row: rubric.total(score.points) for row, score in scored.items()}
@@ -381,7 +387,13 @@ def create_app(
                 count=len(groups),
                 words=f"{_noun(len(groups), 'job', 'jobs')} to review",
                 cards=[
-                    _card(stored, moment, score=scored.get(stored.id), total=totals.get(stored.id))
+                    _card(
+                        stored,
+                        moment,
+                        score=scored.get(stored.id),
+                        total=totals.get(stored.id),
+                        capped=capped_by(scored.get(stored.id)),
+                    )
                     for stored in shown
                 ],
                 unscored=sum(stored.id not in totals for stored in kept),
@@ -416,6 +428,7 @@ def create_app(
                     at if stamped else None,
                     scored.get(stored.id),
                     totals.get(stored.id),
+                    capped_by(scored.get(stored.id)),
                 )
                 for stored, at in groups
             ]

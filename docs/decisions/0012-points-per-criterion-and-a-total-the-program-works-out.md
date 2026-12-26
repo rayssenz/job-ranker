@@ -13,8 +13,9 @@ The technical design and the milestone 4 spec chose yes or no over a score from 
 * The judge gives 1 to 5 points for each criterion and never a yes, a no or a total.
 * The criteria, their descriptions and their weights are in `config/rubric.yaml`, which is committed. The first criteria are role, skills and level, with the weights 50, 30 and 20.
 * The program works out the total from 0 to 100: `sum(weight * (points - 1)) / (4 * sum(weight))`, times 100, in whole numbers, with a half rounded up.
+* A criterion can be marked as a dealbreaker in the rubric. With 1 point for one of them the total is at most 40, the `dealbreaker_cap`. Skills and level are marked. A plain sum would give a job with the points 5, 5 and 1 a total of 80, above a job with 4, 4 and 4.
 * The total is not stored. It is worked out from the stored points and the weights of today.
-* The judge does not see the weights. A new weight needs no new call. A new name or description of a criterion makes the stored scores stale.
+* The judge does not see the weights, the dealbreakers or the cap. A change of these needs no new call. A new name or description of a criterion makes the stored scores stale.
 * The old yes and no answers stay in their table. Nothing reads them, and they are not turned into points.
 * The dashboard sorts by total, then newest, and puts postings without a score last. The switch "Only yes" is gone.
 

@@ -11,6 +11,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StrictInt,
     StringConstraints,
     ValidationError,
@@ -35,12 +36,16 @@ class Criterion(BaseModel):
     name: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,29}$")]
     weight: Annotated[StrictInt, Field(ge=1, le=1000)]
     description: Text
+    # With the lowest points here, the total of the posting is capped.
+    dealbreaker: StrictBool = False
 
 
 class Rubric(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     criteria: tuple[Criterion, ...] = Field(min_length=1, max_length=MAX_CRITERIA)
+    # The highest total of a posting with a dealbreaker.
+    dealbreaker_cap: Annotated[StrictInt, Field(ge=0, le=FULL_TOTAL)] = 40
 
     @model_validator(mode="after")
     def _names_differ(self) -> Self:
@@ -56,8 +61,8 @@ class Rubric(BaseModel):
     def digest(self) -> str:
         """A hash of what the judge reads of the rubric. Stored with each score.
 
-        The weights are left out: the judge does not see them, and a new weight changes how
-        stored points add up and not the points.
+        The weights, the dealbreakers and the cap are left out: the judge does not see them,
+        and they change how stored points add up and not the points.
         """
         read = [[criterion.name, criterion.description] for criterion in self.criteria]
         return hashlib.sha256(json.dumps(read).encode()).hexdigest()
@@ -66,9 +71,28 @@ class Rubric(BaseModel):
         """The total from 0 to 100, or None when the points are for other criteria.
 
         The lowest points count as 0 and the highest as 100, and the weights say how much
-        each criterion adds. Whole numbers only, and a half is rounded up, so the same
-        points and weights give the same total on every machine.
+        each criterion adds. The lowest points for a dealbreaker cap the total. Whole
+        numbers only, and a half is rounded up, so the same points and the same rubric give
+        the same total on every machine.
         """
+        summed = self._summed(points)
+        if summed is None:
+            return None
+        return min(summed, self.dealbreaker_cap) if self._broken(points) else summed
+
+    def capped_by(self, points: Mapping[str, int]) -> tuple[str, ...]:
+        """The dealbreakers that lowered the total, or nothing when it was not lowered."""
+        summed = self._summed(points)
+        if summed is None or summed <= self.dealbreaker_cap:
+            return ()
+        return self._broken(points)
+
+    def _broken(self, points: Mapping[str, int]) -> tuple[str, ...]:
+        return tuple(
+            c.name for c in self.criteria if c.dealbreaker and points[c.name] == POINTS.start
+        )
+
+    def _summed(self, points: Mapping[str, int]) -> int | None:
         if set(points) != set(self.names):
             return None
         lowest, highest = POINTS.start, POINTS.stop - 1

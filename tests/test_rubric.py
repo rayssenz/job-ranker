@@ -2,7 +2,7 @@ from itertools import product
 from pathlib import Path
 
 import pytest
-from support import RUBRIC, RUBRIC_TEXT
+from support import RUBRIC, RUBRIC_TEXT, points
 
 from jobranker.rubric import Rubric, RubricError, load_rubric
 
@@ -86,6 +86,44 @@ def test_rubric_is_read_from_a_file(tmp_path: Path) -> None:
     assert RUBRIC.names == ("role", "skills", "level")
 
 
+def with_dealbreakers(cap: int = 40) -> Rubric:
+    fields = RUBRIC.model_dump()
+    fields["dealbreaker_cap"] = cap
+    for criterion in fields["criteria"]:
+        criterion["dealbreaker"] = criterion["name"] in ("skills", "level")
+    return Rubric.model_validate(fields)
+
+
+@pytest.mark.parametrize(
+    ("given", "total", "capped"),
+    [
+        # Without the cap: 80, 70 and 50.
+        ((5, 5, 1), 40, ("level",)),
+        ((5, 1, 5), 40, ("skills",)),
+        ((5, 1, 1), 40, ("skills", "level")),
+        # Two points are weak and no dealbreaker, and a total below the cap stays as it is.
+        ((5, 5, 2), 85, ()),
+        ((2, 1, 1), 13, ()),
+        # The role is not marked as a dealbreaker.
+        ((1, 5, 5), 50, ()),
+        ((4, 4, 4), 75, ()),
+    ],
+)
+def test_a_dealbreaker_with_the_lowest_points_caps_the_total(
+    given: tuple[int, int, int], total: int, capped: tuple[str, ...]
+) -> None:
+    rubric = with_dealbreakers()
+    assert rubric.total(points(*given)) == total
+    assert rubric.capped_by(points(*given)) == capped
+
+
+def test_the_cap_is_no_part_of_what_the_judge_reads() -> None:
+    assert with_dealbreakers().digest == RUBRIC.digest
+    assert with_dealbreakers(cap=20).total(points(5, 5, 1)) == 20
+    assert RUBRIC.capped_by(points(5, 5, 1)) == ()
+    assert with_dealbreakers().capped_by({"role": 1}) == ()
+
+
 GOOD = "{name: role, weight: 1, description: x}"
 
 
@@ -102,6 +140,8 @@ GOOD = "{name: role, weight: 1, description: x}"
         "criteria: [{name: 'Role one', weight: 1, description: x}]",
         f"criteria: [{GOOD}, {GOOD}]",
         f"criteria: [{GOOD}]\nextra: 1",
+        f"criteria: [{GOOD}]\ndealbreaker_cap: 101",
+        "criteria: [{name: role, weight: 1, description: x, dealbreaker: 3}]",
         "criteria: [",
     ],
 )
