@@ -120,7 +120,7 @@ def init_command() -> None:
     try:
         check_ready()
     except JudgeUnavailable as error:
-        typer.echo(f"Claude Code is not ready. {error}")
+        typer.echo(f"Not ready to judge yet: {error}")
         typer.echo("Only `jobrank judge` and `jobrank outline` need it. The rest works without.")
     else:
         typer.echo("Claude Code is ready and signed in with a Claude plan.")
