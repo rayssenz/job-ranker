@@ -2,13 +2,16 @@
 
 import hashlib
 from enum import StrEnum
-from typing import Literal
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from jobranker.text import normalise, normalise_company
 
 _FIELD_SEPARATOR = "\x1f"
+# The points the judge can give for one criterion.
+POINTS = range(1, 6)
+Points = Annotated[StrictInt, Field(ge=POINTS.start, le=POINTS.stop - 1)]
 
 
 class Remote(StrEnum):
@@ -46,12 +49,15 @@ class Posting(BaseModel):
         return f"{company}|{title}"
 
 
-class Verdict(BaseModel):
-    """What the judge said about one posting, and what the call used."""
+class Score(BaseModel):
+    """The points the judge gave one posting, and what the call used.
+
+    The total is no part of it. It follows from the points and the weights of the rubric.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    decision: Literal["yes", "no"]
+    points: dict[str, Points] = Field(min_length=1)
     reasons: tuple[str, ...]
     matched: tuple[str, ...]
     missing: tuple[str, ...]

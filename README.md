@@ -1,10 +1,10 @@
 # job-ranker
 
-A command-line program that collects new job postings from public company job feeds and from one job search source, drops the ones that cannot fit a profile, has Claude judge the rest, and sends a short list to Telegram. It measures its own ranking against a set of hand-marked postings, and CI fails when that measurement drops.
+A command-line program that collects new job postings from public company job feeds and from one job search source, drops the ones that cannot fit a profile, has Claude score the rest, and sends a short list to Telegram. It measures its own ranking against a set of hand-marked postings, and CI fails when that measurement drops.
 
 ## Status
 
-Milestone 1 is done: `jobrank collect` fetches postings from Greenhouse, Lever and Ashby company feeds (Personio was added later) and from a LinkedIn search, and stores them in a local SQLite file. Milestone 2 is done: `jobrank rules` drops the postings that cannot fit a private profile, and `jobrank list` prints the rest. Milestone 3 is done: `jobrank dashboard` shows the postings that passed as cards in the browser, with a decision per posting. Milestone 4 is done: `jobrank judge` has Claude say yes or no to each posting that passed, with reasons. Milestone 5 adds the page **Rate** to the dashboard, where postings are rated by hand from 1 to 5. These ratings are what the judge will be measured against. How good the judge is has not been measured yet.
+Milestone 1 is done: `jobrank collect` fetches postings from Greenhouse, Lever and Ashby company feeds (Personio was added later) and from a LinkedIn search, and stores them in a local SQLite file. Milestone 2 is done: `jobrank rules` drops the postings that cannot fit a private profile, and `jobrank list` prints the rest. Milestone 3 is done: `jobrank dashboard` shows the postings that passed as cards in the browser, with a decision per posting. Milestone 4 is done: `jobrank judge` has Claude read each posting that passed. It gives points from 1 to 5 per criterion, with reasons, and the program adds them up to a total from 0 to 100. Milestone 5 adds the page **Rate** to the dashboard, where postings are rated by hand from 1 to 5. These ratings are what the judge will be measured against. How good the judge is has not been measured yet.
 
 ## Quick start
 
@@ -56,16 +56,26 @@ uv run jobrank judge --dry-run
 uv run jobrank judge
 ```
 
-The command has Claude read each posting that passed the rules and answer yes or no, with one to three short reasons and the requirements the profile covers and lacks. It needs [Claude Code](https://code.claude.com) installed and signed in with a Claude plan. Add `roles`, `skills` and `notes` to `profile.yaml` first, as in the example file.
+The command has Claude read each posting that passed the rules and give 1 to 5 points for each criterion, with one to three short reasons and the requirements the profile covers and lacks. The command prints the total of each posting. It needs [Claude Code](https://code.claude.com) installed and signed in with a Claude plan. Add `roles`, `skills` and `notes` to `profile.yaml` first, as in the example file.
 
 - `--dry-run` prints how many postings wait and judges nothing.
 - One run judges at most 40 postings, newest first (`--limit`). A larger backlog takes several runs.
-- A posting is judged once, and again only when its text, the judge's part of the profile, the prompt or the model changes.
+- A posting is judged once, and again only when its text, the judge's part of the profile, a criterion, the prompt or the model changes.
 - `--model` picks another model than the small default.
-- A failed call stores no verdict. The posting is tried again on a later run, behind the postings that have not failed. Three failed calls in a row stop the run.
+- A failed call stores no score. The posting is tried again on a later run, behind the postings that have not failed. Three failed calls in a row stop the run.
 - The profile needs `roles` or `skills`. Without both the command refuses to start.
 
-The command sends each posting and the roles, skills, notes, languages and level words of the profile to the model provider through Claude Code. It sends nothing else. The verdicts stay in `data/ranker.db`.
+The command sends each posting, the names and descriptions of the criteria, and the roles, skills, notes, languages and level words of the profile to the model provider through Claude Code. It sends nothing else. The scores stay in `data/ranker.db`.
+
+### Criteria and weights
+
+`config/rubric.yaml` lists the criteria with a description and a weight each. The file is committed and holds nothing private.
+
+- The judge sees the names and the descriptions, not the weights. It gives points and no total.
+- The program works out the total: all 1s is 0, all 5s is 100, and the weights say how much each criterion adds. With the weights 50, 30 and 20, the points 5, 3 and 4 give 50 + 15 + 15 = 80.
+- A new weight changes the totals at the next start of the dashboard, without a call. A new or changed criterion makes every posting wait for the judge again.
+
+Yes and no answers from before the points stay in the database and are shown nowhere. Those postings wait to be scored.
 
 ### Cost
 
@@ -74,7 +84,7 @@ The judge uses the plan login of Claude Code and no API key, so the calls draw f
 - A model API key or token is set in the environment. The command refuses to start and names the variable.
 - The account has usage credits turned on. A call after a reached plan limit is then billed and does not fail. The program cannot see this setting, so turn usage credits off in the account settings.
 
-With usage credits off, a reached plan limit stops the run and the next run continues. Judging shares the limits with every other use of the same account. The cost figure stored with each verdict is computed from list prices and is not a charge.
+With usage credits off, a reached plan limit stops the run and the next run continues. Judging shares the limits with every other use of the same account. The cost figure stored with each score is computed from list prices and is not a charge.
 
 ## Review postings in the browser
 
@@ -84,8 +94,8 @@ uv run jobrank dashboard
 
 The command applies the rules, starts a small web application on `http://127.0.0.1:8765` and opens it in the browser. Ctrl+C stops it. Postings collected while it runs show up after a reload.
 
-- **To review** shows the postings that passed the rules as cards, newest first. "Applied" and "Not for me" move a posting to its own tab, so the list gets shorter. A switch keeps student and junior titles only, and a search field looks in title, company and place.
-- A card that was judged shows "Fits" or "Does not fit" with the reasons. The switch "Only yes" keeps the yes cards, with the fewest missing requirements first. It is off at the start, so a posting with a no is still shown. The dashboard reads `profile.yaml` once, at its start. After a change of the profile, start it again, or the cards say "Not judged yet".
+- **To review** shows the postings that passed the rules as cards, the highest total first and the postings without a score last. Postings with the same total are ordered newest first. "Applied" and "Not for me" move a posting to its own tab, so the list gets shorter. A switch keeps student and junior titles only, and a search field looks in title, company and place.
+- A card that was judged shows its total, the points per criterion and the reasons. The others say "No score yet". No posting is hidden for a low total. The dashboard reads `profile.yaml` and the rubric once, at its start. After a change of either, start it again.
 - **Applied** and **Not for me** show what was decided, each with "Undo".
 - **Rate** shows one posting at a time with its full text and takes a rating from 1 (no fit) to 5 (great). The keys `1` to `5` rate, `S` skips and `B` opens the last rating again. The page hides what the judge said and what was decided, so a rating is not copied from either. Every rating is stored in the database and copied to `labels.jsonl` beside it. The text of a job is shown in sections and paragraphs. `jobrank outline` has a small model name the lines that are section titles in the next jobs to rate. It sends the start of each line and no profile, the model answers with line numbers, and the text itself is never rewritten. Without it the titles are guessed from the shape of the lines. `jobrank labels` prints how many jobs are rated per value and per set, and fails when one job is in both sets. `jobrank labels-restore data/labels.jsonl` puts the ratings from the copy back into a database that lost them. When some jobs are not collected yet, it can be run again later for the rest.
 - **Runs** shows the last ten collection runs and the sources that the latest one did not collect.
@@ -105,6 +115,7 @@ The application answers on this machine only, sends no request, and loads no fil
 - [Dashboard: the toy box look](docs/specs/2026-11-20-dashboard-toy-box-look.md)
 - [Milestone 4: judge](docs/specs/2026-11-20-m4-judge.md)
 - [Milestone 5: rating jobs by hand](docs/specs/2026-12-05-m5-rating-page.md)
+- [Points per criterion](docs/specs/2026-12-26-points-per-criterion.md)
 - Decision records live in `docs/decisions/`.
 
 ## How this was built

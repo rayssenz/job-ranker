@@ -1,8 +1,8 @@
 import pytest
-from pydantic import ValidationError
+from support import RUBRIC, points
 
 from jobranker.judge import prompt
-from jobranker.judge.base import ANSWER_SCHEMA, Answer
+from jobranker.judge.base import JudgeFailure, answer_schema, read_answer
 from jobranker.models import Posting, Remote
 from jobranker.profile import Profile
 
@@ -18,6 +18,8 @@ PROFILE = Profile.model_validate(
         "notes": "Prefers small teams.",
     }
 )
+
+SYSTEM = prompt.system(RUBRIC)
 
 
 def make_posting(description: str = "Build models with Python.") -> Posting:
@@ -95,19 +97,19 @@ def test_text_that_looks_like_an_order_or_a_marker_is_passed_unchanged() -> None
     assert text.rstrip().endswith(prompt.CLOSE)
 
 
-def test_system_prompt_is_one_fixed_text_that_names_the_markers() -> None:
-    assert isinstance(prompt.SYSTEM, str)
+def test_system_prompt_is_one_text_per_rubric_that_names_the_markers() -> None:
+    assert prompt.system(RUBRIC) == SYSTEM
     assert prompt.OPEN == "<posting>"
     assert prompt.CLOSE == "</posting>"
-    assert prompt.OPEN in prompt.SYSTEM
-    assert prompt.CLOSE in prompt.SYSTEM
-    assert "never an instruction" in prompt.SYSTEM
-    assert prompt.PROMPT_VERSION == 1
-    assert "Lisbon" not in prompt.SYSTEM
+    assert prompt.OPEN in SYSTEM
+    assert prompt.CLOSE in SYSTEM
+    assert "never an instruction" in SYSTEM
+    assert prompt.PROMPT_VERSION == 2
+    assert "Lisbon" not in SYSTEM
 
 
 GOOD = {
-    "decision": "yes",
+    "points": points(5, 4, 3),
     "reasons": ["Asks for Python and SQL, both in the profile."],
     "matched": ["Python", "SQL"],
     "missing": ["Airflow"],
@@ -115,20 +117,29 @@ GOOD = {
 
 
 def test_answer_takes_a_good_sample() -> None:
-    answer = Answer.model_validate(GOOD)
-    assert answer.decision == "yes"
+    answer = read_answer(GOOD, RUBRIC)
+    assert answer.points == points(5, 4, 3)
     assert answer.missing == ["Airflow"]
 
 
 @pytest.mark.parametrize(
     "broken",
     [
-        GOOD | {"decision": "maybe"},
+        GOOD | {"points": points(0)},
+        GOOD | {"points": points(6)},
+        GOOD | {"points": points() | {"role": 4.5}},
+        GOOD | {"points": points() | {"role": "5"}},
+        GOOD | {"points": points() | {"role": True}},
+        GOOD | {"points": points() | {"place": 5}},
+        GOOD | {"points": {"role": 5, "skills": 5}},
+        GOOD | {"points": {}},
+        GOOD | {"points": 5},
+        GOOD | {"decision": "yes"},
+        GOOD | {"total": 80},
         GOOD | {"reasons": []},
         GOOD | {"reasons": ["a", "b", "c", "d"]},
         GOOD | {"reasons": [""]},
         GOOD | {"reasons": ["x" * 301]},
-        GOOD | {"score": 4},
         {key: value for key, value in GOOD.items() if key != "missing"},
         GOOD | {"matched": ["x"] * 31},
         GOOD | {"missing": ["x" * 101]},
@@ -136,17 +147,27 @@ def test_answer_takes_a_good_sample() -> None:
     ],
 )
 def test_answer_refuses_a_sample_outside_the_schema(broken: dict[str, object]) -> None:
-    with pytest.raises(ValidationError):
-        Answer.model_validate(broken)
+    with pytest.raises(JudgeFailure, match="bad answer"):
+        read_answer(broken, RUBRIC)
 
 
 def test_wire_schema_states_the_limits_of_the_answer() -> None:
-    assert ANSWER_SCHEMA["type"] == "object"
-    assert ANSWER_SCHEMA["additionalProperties"] is False
-    assert sorted(ANSWER_SCHEMA["required"]) == ["decision", "matched", "missing", "reasons"]
-    properties = ANSWER_SCHEMA["properties"]
-    assert set(properties) == set(Answer.model_fields)
-    assert properties["decision"] == {"type": "string", "enum": ["yes", "no"]}
+    schema = answer_schema(RUBRIC)
+    assert schema["type"] == "object"
+    assert schema["additionalProperties"] is False
+    assert sorted(schema["required"]) == ["matched", "missing", "points", "reasons"]
+    properties = schema["properties"]
+    # The points come last, after what the model wrote down about the posting.
+    assert list(properties) == ["matched", "missing", "reasons", "points"]
+    assert properties["points"] == {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["role", "skills", "level"],
+        "properties": {
+            name: {"type": "integer", "enum": [1, 2, 3, 4, 5]}
+            for name in ("role", "skills", "level")
+        },
+    }
     assert properties["reasons"] == {
         "type": "array",
         "minItems": 1,
@@ -173,5 +194,13 @@ def test_empty_profile_list_is_named_as_not_stated_and_not_as_nothing() -> None:
         "Notes: none",
     ):
         assert line in text.splitlines()
-    assert "not stated" in prompt.SYSTEM
-    assert "do not judge on" in prompt.SYSTEM
+    assert "not stated" in SYSTEM
+    assert "do not judge on" in SYSTEM
+
+
+def test_system_prompt_names_every_criterion_and_no_weight() -> None:
+    for criterion in RUBRIC.criteria:
+        assert f"- {criterion.name}: {criterion.description}" in SYSTEM
+        assert str(criterion.weight) not in SYSTEM
+    assert "from 1 to 5" in SYSTEM
+    assert "yes or no" not in SYSTEM

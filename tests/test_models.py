@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from jobranker.models import Posting, Remote, Verdict
+from jobranker.models import Posting, Remote, Score
 
 
 def make_posting(**changes: str) -> Posting:
@@ -75,9 +75,9 @@ def test_posting_is_frozen() -> None:
         posting.title = "Other"
 
 
-def test_verdict_takes_only_yes_or_no_and_no_unknown_field() -> None:
+def test_score_takes_only_points_from_1_to_5_and_no_unknown_field() -> None:
     fields = {
-        "decision": "yes",
+        "points": {"role": 5, "skills": 1},
         "reasons": ["Fits."],
         "matched": [],
         "missing": [],
@@ -88,11 +88,14 @@ def test_verdict_takes_only_yes_or_no_and_no_unknown_field() -> None:
         "duration_ms": 1,
         "cost_usd": 0.0,
     }
-    verdict = Verdict.model_validate(fields)
-    assert verdict.reasons == ("Fits.",)
+    score = Score.model_validate(fields)
+    assert score.reasons == ("Fits.",)
+    for points in ({}, {"role": 0}, {"role": 6}, {"role": 2.5}, {"role": "yes"}, {"role": True}):
+        with pytest.raises(ValidationError):
+            Score.model_validate(fields | {"points": points})
+    # The answer has no yes or no, and the total is worked out and never stored.
+    for name, value in (("decision", "yes"), ("total", 80)):
+        with pytest.raises(ValidationError):
+            Score.model_validate(fields | {name: value})
     with pytest.raises(ValidationError):
-        Verdict.model_validate(fields | {"decision": "maybe"})
-    with pytest.raises(ValidationError):
-        Verdict.model_validate(fields | {"score": 4})
-    with pytest.raises(ValidationError):
-        verdict.decision = "no"
+        score.points = {"role": 1}

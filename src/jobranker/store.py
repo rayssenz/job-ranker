@@ -1,4 +1,4 @@
-"""SQLite storage for postings, versions, rule results, decisions, verdicts, ratings and runs."""
+"""SQLite storage for postings, versions, rule results, decisions, scores, ratings and runs."""
 
 import hashlib
 import json
@@ -12,9 +12,9 @@ from pathlib import Path
 from types import TracebackType
 from typing import Self
 
-from jobranker.models import Posting, Remote, Verdict
+from jobranker.models import Posting, Remote, Score
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 9
 
 _SCHEMA_V1 = """
 CREATE TABLE postings (
@@ -145,6 +145,40 @@ CREATE TABLE outline_failures (
 );
 """
 
+# The text of an application that a person saved for a posting. It is kept apart from the
+# decisions, so saving one never marks a posting as applied.
+_SCHEMA_V8 = """
+CREATE TABLE drafts (
+  posting_id INTEGER PRIMARY KEY REFERENCES postings(id),
+  text TEXT NOT NULL,
+  saved_at TEXT NOT NULL
+);
+"""
+
+# The points of the judge. The total is not stored, because it follows from the points and
+# the weights of the rubric. The older table `verdicts` with its yes and no answers stays in
+# the file as it was. Nothing reads it, because a yes or no says nothing about points.
+_SCHEMA_V9 = """
+CREATE TABLE scores (
+  posting_id INTEGER PRIMARY KEY REFERENCES postings(id),
+  input_hash TEXT NOT NULL,
+  profile_hash TEXT NOT NULL,
+  rubric_hash TEXT NOT NULL,
+  prompt_version INTEGER NOT NULL,
+  model TEXT NOT NULL,
+  points TEXT NOT NULL,
+  reasons TEXT NOT NULL,
+  matched TEXT NOT NULL,
+  missing TEXT NOT NULL,
+  cut INTEGER NOT NULL,
+  input_tokens INTEGER NOT NULL,
+  output_tokens INTEGER NOT NULL,
+  duration_ms INTEGER NOT NULL,
+  cost_usd REAL NOT NULL,
+  judged_at TEXT NOT NULL
+);
+"""
+
 # Step n brings a database from version n - 1 to version n.
 _STEPS = {
     1: _SCHEMA_V1,
@@ -154,6 +188,8 @@ _STEPS = {
     5: _SCHEMA_V5,
     6: _SCHEMA_V6,
     7: _SCHEMA_V7,
+    8: _SCHEMA_V8,
+    9: _SCHEMA_V9,
 }
 
 # A result counts only for the posting text, the profile and the rules it was computed for.
@@ -262,7 +298,7 @@ def _judge_input(content_hash: str, company: str) -> str:
     """A hash of what the judge reads of a posting.
 
     The judge is told the company, which is no part of the content hash, so a corrected
-    company name has to make a verdict stale as a changed text does.
+    company name has to make a score stale as a changed text does.
     """
     return hashlib.sha256(f"{content_hash}\x1f{company}".encode()).hexdigest()
 
@@ -671,34 +707,36 @@ class Store:
         ).fetchall()
         return [(self._stored(row), datetime.fromisoformat(row["decided_at"])) for row in rows]
 
-    def save_verdict(
+    def save_score(
         self,
         stored: StoredPosting,
-        verdict: Verdict,
+        score: Score,
         judge_hash: str,
+        rubric_hash: str,
         prompt_version: int,
         now: datetime,
     ) -> None:
-        """Store the verdict on this posting, replacing an older one, and forget its failures."""
+        """Store the score on this posting, replacing an older one, and forget its failures."""
         with self._db:
             self._db.execute("DELETE FROM judge_failures WHERE posting_id = ?", (stored.id,))
             self._db.execute(
-                f"INSERT OR REPLACE INTO verdicts VALUES ({', '.join('?' * 15)})",
+                f"INSERT OR REPLACE INTO scores VALUES ({', '.join('?' * 16)})",
                 (
                     stored.id,
                     _judge_input(stored.content_hash, stored.posting.company),
                     judge_hash,
+                    rubric_hash,
                     prompt_version,
-                    verdict.model,
-                    verdict.decision,
-                    json.dumps(verdict.reasons),
-                    json.dumps(verdict.matched),
-                    json.dumps(verdict.missing),
-                    int(verdict.cut),
-                    verdict.input_tokens,
-                    verdict.output_tokens,
-                    verdict.duration_ms,
-                    verdict.cost_usd,
+                    score.model,
+                    json.dumps(score.points),
+                    json.dumps(score.reasons),
+                    json.dumps(score.matched),
+                    json.dumps(score.missing),
+                    int(score.cut),
+                    score.input_tokens,
+                    score.output_tokens,
+                    score.duration_ms,
+                    score.cost_usd,
                     _to_text(now),
                 ),
             )
@@ -712,29 +750,30 @@ class Store:
                 (stored.id, _to_text(now)),
             )
 
-    def _verdict_rows(self, ids: Sequence[int]) -> list[sqlite3.Row]:
-        # There is at most one verdict per group, so all of them are read and the wanted ones
+    def _score_rows(self, ids: Sequence[int]) -> list[sqlite3.Row]:
+        # There is at most one score per group, so all of them are read and the wanted ones
         # are picked here. A list of ids of any length then needs no long statement.
         wanted = set(ids)
         rows = self._db.execute(
-            "SELECT v.*, p.content_hash, p.company FROM verdicts v"
+            "SELECT v.*, p.content_hash, p.company FROM scores v"
             " JOIN postings p ON p.id = v.posting_id"
         ).fetchall()
         return [row for row in rows if row["posting_id"] in wanted]
 
     @staticmethod
-    def _counts(row: sqlite3.Row, judge_hash: str, prompt_version: int) -> bool:
-        # A verdict counts only for the posting, the profile and the prompt it was made for.
+    def _counts(row: sqlite3.Row, judge_hash: str, rubric_hash: str, prompt_version: int) -> bool:
+        # A score counts only for the posting, profile, rubric and prompt it was made for.
         return bool(
             row["input_hash"] == _judge_input(row["content_hash"], row["company"])
             and row["profile_hash"] == judge_hash
+            and row["rubric_hash"] == rubric_hash
             and row["prompt_version"] == prompt_version
         )
 
     @staticmethod
-    def _verdict(row: sqlite3.Row) -> Verdict:
-        return Verdict(
-            decision=row["decision"],
+    def _score(row: sqlite3.Row) -> Score:
+        return Score(
+            points=json.loads(row["points"]),
             reasons=tuple(json.loads(row["reasons"])),
             matched=tuple(json.loads(row["matched"])),
             missing=tuple(json.loads(row["missing"])),
@@ -746,33 +785,34 @@ class Store:
             cost_usd=row["cost_usd"],
         )
 
-    def current_verdicts(
-        self, ids: Sequence[int], judge_hash: str, prompt_version: int
-    ) -> dict[int, Verdict]:
-        """The verdicts of these postings that still count, whichever model gave them."""
+    def current_scores(
+        self, ids: Sequence[int], judge_hash: str, rubric_hash: str, prompt_version: int
+    ) -> dict[int, Score]:
+        """The scores of these postings that still count, whichever model gave them."""
         return {
-            row["posting_id"]: self._verdict(row)
-            for row in self._verdict_rows(ids)
-            if self._counts(row, judge_hash, prompt_version)
+            row["posting_id"]: self._score(row)
+            for row in self._score_rows(ids)
+            if self._counts(row, judge_hash, rubric_hash, prompt_version)
         }
 
-    def stored_verdicts(self, ids: Sequence[int]) -> dict[int, Verdict]:
-        """The last verdict of each of these postings, whether it still counts or not.
+    def stored_scores(self, ids: Sequence[int]) -> dict[int, Score]:
+        """The last score of each of these postings, whether it still counts or not.
 
         For a decided posting, which is never judged again: what the judge said when the
         decision was made stays the best there is.
         """
-        return {row["posting_id"]: self._verdict(row) for row in self._verdict_rows(ids)}
+        return {row["posting_id"]: self._score(row) for row in self._score_rows(ids)}
 
     def pending_judgement(
         self,
         rule_hash: str,
         rules_version: int,
         judge_hash: str,
+        rubric_hash: str,
         prompt_version: int,
         model: str,
     ) -> list[StoredPosting]:
-        """The groups to review whose posting has no verdict of this model that still counts.
+        """The groups to review whose posting has no score of this model that still counts.
 
         Newest first, and behind them the postings whose calls failed before, fewest failures
         first. A posting that fails every time then never holds up the others.
@@ -780,8 +820,8 @@ class Store:
         groups = self.review_groups(rule_hash, rules_version)
         judged = {
             row["posting_id"]
-            for row in self._verdict_rows([stored.id for stored in groups])
-            if row["model"] == model and self._counts(row, judge_hash, prompt_version)
+            for row in self._score_rows([stored.id for stored in groups])
+            if row["model"] == model and self._counts(row, judge_hash, rubric_hash, prompt_version)
         }
         failures = dict(self._db.execute("SELECT posting_id, failures FROM judge_failures"))
         waiting = [stored for stored in groups if stored.id not in judged]

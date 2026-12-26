@@ -9,19 +9,18 @@ import tempfile
 from collections.abc import Mapping
 from typing import Any
 
-from pydantic import ValidationError
-
 from jobranker.judge import prompt
 from jobranker.judge.base import (
-    ANSWER_SCHEMA,
-    Answer,
     JudgeFailure,
     JudgeUnavailable,
     LimitReached,
-    to_verdict,
+    answer_schema,
+    read_answer,
+    to_score,
 )
-from jobranker.models import Posting, Verdict
+from jobranker.models import Posting, Score
 from jobranker.profile import Profile
+from jobranker.rubric import Rubric
 
 # A small, fast model, because it uses the least of the plan limit.
 DEFAULT_MODEL = "claude-haiku-5-5"
@@ -190,25 +189,25 @@ class ClaudeCodeJudge:
 
     def __init__(
         self,
+        rubric: Rubric,
         model: str = DEFAULT_MODEL,
         *,
         program: str = "claude",
         timeout: float = TIMEOUT_SECONDS,
     ) -> None:
         self.model = model
+        self._rubric = rubric
         self._program = program
         self._timeout = timeout
 
-    def judge(self, posting: Posting, profile: Profile) -> Verdict:
+    def judge(self, posting: Posting, profile: Profile) -> Score:
         text, cut = prompt.build(posting, profile)
-        call = command(self._program, ANSWER_SCHEMA, prompt.SYSTEM, self.model)
+        schema, system = answer_schema(self._rubric), prompt.system(self._rubric)
+        call = command(self._program, schema, system, self.model)
         result = read_result(run(call, text, self._timeout))
-        try:
-            answer = Answer.model_validate(result["structured_output"])
-        except ValidationError:
-            raise JudgeFailure("bad answer") from None
+        answer = read_answer(result["structured_output"], self._rubric)
         input_tokens, output_tokens, duration_ms, cost_usd = usage_of(result)
-        return to_verdict(
+        return to_score(
             answer,
             cut=cut,
             model=self.model,

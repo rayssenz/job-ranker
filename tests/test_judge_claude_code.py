@@ -6,9 +6,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from support import RUBRIC, points
 
 from jobranker.judge import prompt
-from jobranker.judge.base import ANSWER_SCHEMA, JudgeFailure, JudgeUnavailable, LimitReached
+from jobranker.judge.base import JudgeFailure, JudgeUnavailable, LimitReached, answer_schema
 from jobranker.judge.claude_code import (
     BILLED_VARIABLES,
     DEFAULT_MODEL,
@@ -31,7 +32,7 @@ POSTING = Posting(
 )
 
 ANSWER = {
-    "decision": "yes",
+    "points": points(5, 4, 3),
     "reasons": ["Asks for Python and SQL, both in the profile."],
     "matched": ["Python", "SQL"],
     "missing": [],
@@ -97,7 +98,7 @@ class StandIn:
         return loaded
 
     def judge(self, **options: Any) -> ClaudeCodeJudge:
-        return ClaudeCodeJudge(program=str(self.program), **options)
+        return ClaudeCodeJudge(RUBRIC, program=str(self.program), **options)
 
 
 @pytest.fixture
@@ -112,7 +113,7 @@ def test_command_line_holds_every_flag_and_no_posting_text(stand_in: StandIn) ->
         "--output-format",
         "json",
         "--json-schema",
-        json.dumps(ANSWER_SCHEMA),
+        json.dumps(answer_schema(RUBRIC)),
         "--tools",
         "",
         "--no-session-persistence",
@@ -121,7 +122,7 @@ def test_command_line_holds_every_flag_and_no_posting_text(stand_in: StandIn) ->
         "--strict-mcp-config",
         "--disable-slash-commands",
         "--system-prompt",
-        prompt.SYSTEM,
+        prompt.system(RUBRIC),
         "--model",
         DEFAULT_MODEL,
     ]
@@ -143,19 +144,19 @@ def test_call_runs_in_an_empty_folder_that_is_removed(stand_in: StandIn) -> None
     assert folder.resolve() != Path.cwd().resolve()
 
 
-def test_good_answer_becomes_a_verdict_with_what_the_call_used(stand_in: StandIn) -> None:
+def test_good_answer_becomes_a_score_with_what_the_call_used(stand_in: StandIn) -> None:
     judge = stand_in.judge(model="model-b")
-    verdict = judge.judge(POSTING, PROFILE)
+    score = judge.judge(POSTING, PROFILE)
     assert judge.model == "model-b"
     assert stand_in.call["args"][-1] == "model-b"
-    assert verdict.decision == "yes"
-    assert verdict.reasons == ("Asks for Python and SQL, both in the profile.",)
-    assert verdict.matched == ("Python", "SQL")
-    assert verdict.missing == ()
-    assert verdict.model == "model-b"
-    assert verdict.cut is False
-    assert (verdict.input_tokens, verdict.output_tokens) == (1232, 320)
-    assert (verdict.duration_ms, verdict.cost_usd) == (1944, 0.0004)
+    assert score.points == points(5, 4, 3)
+    assert score.reasons == ("Asks for Python and SQL, both in the profile.",)
+    assert score.matched == ("Python", "SQL")
+    assert score.missing == ()
+    assert score.model == "model-b"
+    assert score.cut is False
+    assert (score.input_tokens, score.output_tokens) == (1232, 320)
+    assert (score.duration_ms, score.cost_usd) == (1944, 0.0004)
 
 
 def test_cut_description_is_recorded(stand_in: StandIn) -> None:
@@ -165,9 +166,9 @@ def test_cut_description_is_recorded(stand_in: StandIn) -> None:
 
 def test_missing_usage_figures_count_as_zero(stand_in: StandIn) -> None:
     stand_in.answers({"is_error": False, "structured_output": ANSWER})
-    verdict = stand_in.judge().judge(POSTING, PROFILE)
-    assert (verdict.input_tokens, verdict.output_tokens) == (0, 0)
-    assert (verdict.duration_ms, verdict.cost_usd) == (0, 0.0)
+    score = stand_in.judge().judge(POSTING, PROFILE)
+    assert (score.input_tokens, score.output_tokens) == (0, 0)
+    assert (score.duration_ms, score.cost_usd) == (0, 0.0)
 
 
 @pytest.mark.parametrize(
@@ -179,7 +180,7 @@ def test_missing_usage_figures_count_as_zero(stand_in: StandIn) -> None:
         ("12", "not JSON"),
         (json.dumps({k: v for k, v in RESULT.items() if k != "structured_output"}), "no answer"),
         (json.dumps(RESULT | {"structured_output": None}), "no answer"),
-        (json.dumps(RESULT | {"structured_output": ANSWER | {"decision": "maybe"}}), "bad answer"),
+        (json.dumps(RESULT | {"structured_output": ANSWER | {"points": points(6)}}), "bad answer"),
         (json.dumps(RESULT | {"structured_output": ANSWER | {"reasons": []}}), "bad answer"),
         (
             json.dumps(RESULT | {"structured_output": ANSWER | {"reasons": ["r"] * 10}}),
@@ -249,7 +250,7 @@ def test_call_that_hangs_is_stopped_at_the_time_limit(stand_in: StandIn) -> None
 
 
 def test_program_that_cannot_be_started_is_a_failure(tmp_path: Path) -> None:
-    judge = ClaudeCodeJudge(program=str(tmp_path / "missing"))
+    judge = ClaudeCodeJudge(RUBRIC, program=str(tmp_path / "missing"))
     with pytest.raises(JudgeFailure) as failure:
         judge.judge(POSTING, PROFILE)
     assert failure.value.reason == "error"
@@ -307,10 +308,10 @@ def test_figure_that_is_no_finite_number_counts_as_zero(stand_in: StandIn, value
     output = json.dumps(RESULT | {"duration_ms": "X", "total_cost_usd": "X"}).replace('"X"', value)
     usage = json.dumps(RESULT["usage"])
     stand_in.answers(output.replace(usage, usage.replace("320", value)))
-    verdict = stand_in.judge().judge(POSTING, PROFILE)
-    assert verdict.decision == "yes"
-    assert (verdict.output_tokens, verdict.duration_ms, verdict.cost_usd) == (0, 0, 0.0)
-    assert verdict.input_tokens == 1232
+    score = stand_in.judge().judge(POSTING, PROFILE)
+    assert score.points == points(5, 4, 3)
+    assert (score.output_tokens, score.duration_ms, score.cost_usd) == (0, 0, 0.0)
+    assert score.input_tokens == 1232
 
 
 def test_text_goes_to_and_from_the_program_as_utf8_whatever_the_locale(
@@ -327,10 +328,10 @@ def test_text_goes_to_and_from_the_program_as_utf8_whatever_the_locale(
     unusual = POSTING.model_copy(update={"description": "Curaçao office – robots 🤖 と AI"})
     stand_in.answers(RESULT | {"structured_output": ANSWER | {"reasons": ["Fits – naïve 🤖."]}})
     check_ready(str(stand_in.program), {})
-    verdict = stand_in.judge().judge(unusual, PROFILE)
+    score = stand_in.judge().judge(unusual, PROFILE)
     assert encodings == ["utf-8", "utf-8"]
     assert "Curaçao office – robots 🤖 と AI" in stand_in.call["stdin"]
-    assert verdict.reasons == ("Fits – naïve 🤖.",)
+    assert score.reasons == ("Fits – naïve 🤖.",)
 
 
 def test_text_that_cannot_be_encoded_is_one_failed_call(

@@ -3,11 +3,16 @@
 from collections.abc import Mapping
 
 from jobranker.judge import prompt
-from jobranker.judge.base import Answer, JudgeFailure, to_verdict
-from jobranker.models import Posting, Verdict
+from jobranker.judge.base import Answer, JudgeFailure, to_score
+from jobranker.models import Posting, Score
 from jobranker.profile import Profile
 
-_YES = Answer(decision="yes", reasons=["Fits the profile."], matched=[], missing=[])
+_FULL = Answer(
+    points={"role": 5, "skills": 5, "level": 5},
+    reasons=["Fits the profile."],
+    matched=[],
+    missing=[],
+)
 
 
 class FakeJudge:
@@ -20,14 +25,14 @@ class FakeJudge:
         model: str = "fake",
     ) -> None:
         self._answers = dict(answers or {})
-        self._default = default or _YES
+        self._default = default or _FULL
         self.model = model
         self.calls: list[Posting] = []
 
-    def judge(self, posting: Posting, profile: Profile) -> Verdict:
+    def judge(self, posting: Posting, profile: Profile) -> Score:
         self.calls.append(posting)
         answer = self._answers.get(posting.title, self._default)
         if isinstance(answer, JudgeFailure):
             raise answer
         _, cut = prompt.build(posting, profile)
-        return to_verdict(answer, cut=cut, model=self.model)
+        return to_score(answer, cut=cut, model=self.model)

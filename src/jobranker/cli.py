@@ -6,6 +6,7 @@ import socket
 import time
 import webbrowser
 from datetime import timedelta
+from functools import partial
 from importlib.metadata import version
 from pathlib import Path
 from typing import Annotated
@@ -23,9 +24,10 @@ from jobranker.display import RunDisplay, summary
 from jobranker.judge.base import Judge, JudgeFailure, JudgeUnavailable, LimitReached
 from jobranker.judge.claude_code import DEFAULT_MODEL, ClaudeCodeJudge, check_ready
 from jobranker.labels import TARGET, read_backup, shuffled
-from jobranker.models import Verdict
+from jobranker.models import Score
 from jobranker.outlining import ClaudeCodeOutliner, Outliner
 from jobranker.profile import EXAMPLE, Profile, ProfileError, load_profile
+from jobranker.rubric import Rubric, RubricError, load_rubric
 from jobranker.rules import RULES_VERSION, Reason
 from jobranker.screening import apply_rules
 from jobranker.sources import linkedin
@@ -145,6 +147,7 @@ def collect_command(
 
 ProfileOption = Annotated[Path, typer.Option(help="Private profile. Not committed.")]
 DatabaseOption = Annotated[Path, typer.Option(help="SQLite file the postings are stored in.")]
+RubricOption = Annotated[Path, typer.Option(help="Criteria and weights of the score.")]
 NO_RESULTS = "No rule results for this profile. Run `jobrank rules` first."
 NO_POSTINGS = "No postings are stored. Run `jobrank collect` first."
 NOTHING_PASSED = "No posting passed the rules."
@@ -289,10 +292,10 @@ STOP_MESSAGES = {
 }
 
 
-def make_judge(model: str) -> Judge:
+def make_judge(model: str, rubric: Rubric) -> Judge:
     """The real judge, after the checks that it can run and is not billed. Tests replace this."""
     check_ready()
-    return ClaudeCodeJudge(model)
+    return ClaudeCodeJudge(rubric, model)
 
 
 def make_outliner(model: str) -> Outliner:
@@ -391,11 +394,20 @@ def outline_command(
         raise typer.Exit(1)
 
 
-def _report(stored: StoredPosting, outcome: Verdict | JudgeFailure) -> None:
+def _open_rubric(path: Path) -> Rubric:
+    """Load the rubric, or stop with a short message."""
+    try:
+        return load_rubric(path)
+    except RubricError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from None
+
+
+def _report(rubric: Rubric, stored: StoredPosting, outcome: Score | JudgeFailure) -> None:
     # Company and title only, as `list` prints them. The reasons stay in the database.
     name = f"{stored.posting.company} | {stored.posting.title}"
-    if isinstance(outcome, Verdict):
-        typer.echo(f"{outcome.decision:<4} {name}")
+    if isinstance(outcome, Score):
+        typer.echo(f"{rubric.total(outcome.points):>4} {name}")
     else:
         typer.echo(f"fail {name} ({outcome.reason})")
 
@@ -404,6 +416,7 @@ def _report(stored: StoredPosting, outcome: Verdict | JudgeFailure) -> None:
 def judge_command(
     profile: ProfileOption = Path("profile.yaml"),
     db: DatabaseOption = Path("data/ranker.db"),
+    rubric: RubricOption = Path("config/rubric.yaml"),
     limit: Annotated[
         int, typer.Option(min=1, help="Most postings to judge in this run.")
     ] = DEFAULT_JUDGE_LIMIT,
@@ -412,16 +425,17 @@ def judge_command(
     ] = False,
     model: Annotated[str, typer.Option(help="The model that judges.")] = DEFAULT_MODEL,
 ) -> None:
-    """Have Claude say yes or no to the postings that passed the rules.
+    """Have Claude give points to the postings that passed the rules.
 
-    Sends each posting and the judge's part of the profile to the model provider through
-    Claude Code, on its plan login.
+    Sends each posting, the criteria and the judge's part of the profile to the model
+    provider through Claude Code, on its plan login.
     """
+    criteria = _open_rubric(rubric)
     loaded, store = _open(profile, db)
     with store:
         apply_rules(store, loaded, utc_now())
         if dry_run:
-            count = len(judging.waiting(store, loaded, model))
+            count = len(judging.waiting(store, loaded, criteria, model))
             noun = "posting waits" if count == 1 else "postings wait"
             typer.echo(f"{count} {noun} to be judged")
             return
@@ -434,12 +448,20 @@ def judge_command(
             )
             raise typer.Exit(1)
         try:
-            judge = make_judge(model)
+            judge = make_judge(model, criteria)
         except JudgeUnavailable as error:
             typer.echo(str(error), err=True)
             raise typer.Exit(1) from None
-        tally = judging.run(store, loaded, judge, limit=limit, now=utc_now, report=_report)
-    typer.echo(f"yes {tally.yes}, no {tally.no}, failed {tally.failed}, waiting {tally.waiting}")
+        tally = judging.run(
+            store,
+            loaded,
+            criteria,
+            judge,
+            limit=limit,
+            now=utc_now,
+            report=partial(_report, criteria),
+        )
+    typer.echo(f"scored {tally.scored}, failed {tally.failed}, waiting {tally.waiting}")
     if tally.stopped is not None:
         typer.echo(STOP_MESSAGES[tally.stopped], err=True)
         raise typer.Exit(1)
@@ -476,12 +498,14 @@ def open_browser(address: str) -> None:
 def dashboard_command(
     profile: ProfileOption = Path("profile.yaml"),
     db: DatabaseOption = Path("data/ranker.db"),
+    rubric: RubricOption = Path("config/rubric.yaml"),
     port: Annotated[
         int, typer.Option(min=1024, max=65535, help="Local port the dashboard answers on.")
     ] = DEFAULT_PORT,
     no_open: Annotated[bool, typer.Option("--no-open", help="Do not open the browser.")] = False,
 ) -> None:
     """Show the postings that passed the rules in the browser. Answers on this machine only."""
+    criteria = _open_rubric(rubric)
     loaded, store = _open(profile, db)
     with store:
         apply_rules(store, loaded, utc_now())
@@ -503,5 +527,5 @@ def dashboard_command(
             open_browser(address)
         # Ctrl+C is the way to stop the dashboard, so it is not reported as a failure.
         with contextlib.suppress(KeyboardInterrupt):
-            serve(create_app(db, loaded, port=port), listener)
+            serve(create_app(db, loaded, criteria, port=port), listener)
     typer.echo("Dashboard stopped.")

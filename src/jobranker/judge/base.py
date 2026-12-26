@@ -1,11 +1,12 @@
 """What every judge shares: the answer, the ways a call can fail and the interface."""
 
-from typing import Annotated, Any, Literal, Protocol
+from typing import Annotated, Any, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
-from jobranker.models import Posting, Verdict
+from jobranker.models import POINTS, Points, Posting, Score
 from jobranker.profile import Profile
+from jobranker.rubric import Rubric
 
 MAX_REASONS = 3
 REASON_LENGTH = 300
@@ -21,7 +22,7 @@ class Answer(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    decision: Literal["yes", "no"]
+    points: dict[str, Points] = Field(min_length=1)
     reasons: list[_Reason] = Field(min_length=1, max_length=MAX_REASONS)
     matched: list[_Requirement] = Field(max_length=MAX_REQUIREMENTS)
     missing: list[_Requirement] = Field(max_length=MAX_REQUIREMENTS)
@@ -34,22 +35,34 @@ _REQUIREMENTS: dict[str, Any] = {
     "maxItems": MAX_REQUIREMENTS,
     "items": {"type": "string", "maxLength": REQUIREMENT_LENGTH},
 }
-ANSWER_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "additionalProperties": False,
-    "required": ["decision", "reasons", "matched", "missing"],
-    "properties": {
-        "decision": {"type": "string", "enum": ["yes", "no"]},
-        "reasons": {
-            "type": "array",
-            "minItems": 1,
-            "maxItems": MAX_REASONS,
-            "items": {"type": "string", "minLength": 1, "maxLength": REASON_LENGTH},
+
+
+def answer_schema(rubric: Rubric) -> dict[str, Any]:
+    """The form of an answer, with one number for each criterion of this rubric."""
+    points = {"type": "integer", "enum": list(POINTS)}
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["matched", "missing", "reasons", "points"],
+        # The points come last, so the model writes down what it found before it gives them.
+        "properties": {
+            "matched": _REQUIREMENTS,
+            "missing": _REQUIREMENTS,
+            "reasons": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": MAX_REASONS,
+                "items": {"type": "string", "minLength": 1, "maxLength": REASON_LENGTH},
+            },
+            "points": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": list(rubric.names),
+                "properties": {name: points for name in rubric.names},
+            },
         },
-        "matched": _REQUIREMENTS,
-        "missing": _REQUIREMENTS,
-    },
-}
+    }
+
 
 # A failure is reported with one of these words and never with text from a posting or a model.
 REASONS = frozenset({"timeout", "not JSON", "no answer", "bad answer", "error", "plan limit"})
@@ -63,6 +76,17 @@ class JudgeFailure(Exception):
             raise ValueError("a failure reason is one of the fixed words")
         super().__init__(reason)
         self.reason = reason
+
+
+def read_answer(data: object, rubric: Rubric) -> Answer:
+    """The answer of a model, when it has points for exactly the criteria of the rubric."""
+    try:
+        answer = Answer.model_validate(data)
+    except ValidationError:
+        raise JudgeFailure("bad answer") from None
+    if set(answer.points) != set(rubric.names):
+        raise JudgeFailure("bad answer")
+    return answer
 
 
 class LimitReached(JudgeFailure):
@@ -82,14 +106,14 @@ class JudgeUnavailable(Exception):
 
 
 class Judge(Protocol):
-    """Anything that can give a verdict on one posting."""
+    """Anything that can score one posting."""
 
     model: str
 
-    def judge(self, posting: Posting, profile: Profile) -> Verdict: ...
+    def judge(self, posting: Posting, profile: Profile) -> Score: ...
 
 
-def to_verdict(
+def to_score(
     answer: Answer,
     *,
     cut: bool,
@@ -98,10 +122,10 @@ def to_verdict(
     output_tokens: int = 0,
     duration_ms: int = 0,
     cost_usd: float = 0.0,
-) -> Verdict:
+) -> Score:
     """The answer of the model together with what the call used."""
-    return Verdict(
-        decision=answer.decision,
+    return Score(
+        points=answer.points,
         reasons=tuple(answer.reasons),
         matched=tuple(answer.matched),
         missing=tuple(answer.missing),

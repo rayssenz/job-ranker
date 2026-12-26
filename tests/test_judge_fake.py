@@ -1,4 +1,5 @@
 import pytest
+from support import points
 
 from jobranker.judge.base import Answer, Judge, JudgeFailure, LimitReached
 from jobranker.judge.fake import FakeJudge
@@ -19,34 +20,36 @@ def make_posting(title: str = "ML Engineer", description: str = "Build models.")
     )
 
 
-def test_fake_judge_says_yes_by_default_and_records_the_call() -> None:
+def test_fake_judge_gives_full_points_by_default_and_records_the_call() -> None:
     judge: Judge = FakeJudge()
     posting = make_posting()
-    verdict = judge.judge(posting, PROFILE)
-    assert verdict.decision == "yes"
-    assert len(verdict.reasons) == 1
-    assert verdict.model == "fake"
-    assert verdict.cut is False
+    score = judge.judge(posting, PROFILE)
+    assert score.points == points()
+    assert len(score.reasons) == 1
+    assert score.model == "fake"
+    assert score.cut is False
     assert isinstance(judge, FakeJudge)
     assert judge.calls == [posting]
 
 
 def test_fake_judge_answers_by_title() -> None:
-    no = Answer(decision="no", reasons=["Needs five years."], matched=[], missing=["experience"])
-    judge = FakeJudge({"Data Engineer": no}, model="model-b")
-    verdict = judge.judge(make_posting("Data Engineer"), PROFILE)
-    assert (verdict.decision, verdict.reasons, verdict.missing) == (
-        "no",
+    weak = Answer(
+        points=points(2, 1, 1), reasons=["Needs five years."], matched=[], missing=["experience"]
+    )
+    judge = FakeJudge({"Data Engineer": weak}, model="model-b")
+    score = judge.judge(make_posting("Data Engineer"), PROFILE)
+    assert (score.points, score.reasons, score.missing) == (
+        points(2, 1, 1),
         ("Needs five years.",),
         ("experience",),
     )
-    assert verdict.model == "model-b"
-    assert judge.judge(make_posting("ML Engineer"), PROFILE).decision == "yes"
+    assert score.model == "model-b"
+    assert judge.judge(make_posting("ML Engineer"), PROFILE).points == points()
 
 
 def test_fake_judge_marks_a_long_description_as_cut() -> None:
-    verdict = FakeJudge().judge(make_posting(description="word " * 5000), PROFILE)
-    assert verdict.cut is True
+    score = FakeJudge().judge(make_posting(description="word " * 5000), PROFILE)
+    assert score.cut is True
 
 
 def test_fake_judge_raises_a_failure_it_was_given() -> None:

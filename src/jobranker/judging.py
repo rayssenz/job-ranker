@@ -6,8 +6,9 @@ from datetime import datetime
 
 from jobranker.judge.base import Judge, JudgeFailure, LimitReached
 from jobranker.judge.prompt import PROMPT_VERSION
-from jobranker.models import Verdict
+from jobranker.models import Score
 from jobranker.profile import Profile
+from jobranker.rubric import Rubric
 from jobranker.rules import RULES_VERSION
 from jobranker.store import Store, StoredPosting
 
@@ -23,36 +24,40 @@ FAILURES = "failures"
 class Tally:
     """What one run did. `stopped` names why it ended early, or is None."""
 
-    yes: int
-    no: int
+    scored: int
     failed: int
     waiting: int
     stopped: str | None
 
 
-def waiting(store: Store, profile: Profile, model: str) -> list[StoredPosting]:
-    """The groups that passed the rules, have no decision and no verdict that still counts."""
+def waiting(store: Store, profile: Profile, rubric: Rubric, model: str) -> list[StoredPosting]:
+    """The groups that passed the rules, have no decision and no score that still counts."""
     return store.pending_judgement(
-        profile.digest, RULES_VERSION, profile.judge_digest, PROMPT_VERSION, model
+        profile.digest,
+        RULES_VERSION,
+        profile.judge_digest,
+        rubric.digest,
+        PROMPT_VERSION,
+        model,
     )
 
 
 def run(
     store: Store,
     profile: Profile,
+    rubric: Rubric,
     judge: Judge,
     *,
     limit: int,
     now: Callable[[], datetime],
-    report: Callable[[StoredPosting, Verdict | JudgeFailure], None],
+    report: Callable[[StoredPosting, Score | JudgeFailure], None],
 ) -> Tally:
     """Judge at most `limit` waiting groups, newest first, and tell `report` about each."""
-    counts = {"yes": 0, "no": 0}
-    failed = in_a_row = 0
+    scored = failed = in_a_row = 0
     stopped: str | None = None
-    for stored in waiting(store, profile, judge.model)[:limit]:
+    for stored in waiting(store, profile, rubric, judge.model)[:limit]:
         try:
-            verdict = judge.judge(stored.posting, profile)
+            score = judge.judge(stored.posting, profile)
         except LimitReached as limit_reached:
             # No later call can succeed, so nothing more is tried and nothing is counted.
             stopped = SPEND_LIMIT if limit_reached.spend else PLAN_LIMIT
@@ -68,14 +73,13 @@ def run(
                 break
             continue
         # Stored at once, so a run that is stopped later loses no answer it already has.
-        store.save_verdict(stored, verdict, profile.judge_digest, PROMPT_VERSION, now())
-        counts[verdict.decision] += 1
+        store.save_score(stored, score, profile.judge_digest, rubric.digest, PROMPT_VERSION, now())
+        scored += 1
         in_a_row = 0
-        report(stored, verdict)
+        report(stored, score)
     return Tally(
-        yes=counts["yes"],
-        no=counts["no"],
+        scored=scored,
         failed=failed,
-        waiting=len(waiting(store, profile, judge.model)),
+        waiting=len(waiting(store, profile, rubric, judge.model)),
         stopped=stopped,
     )

@@ -282,6 +282,8 @@ def test_version_6_database_is_upgraded_and_keeps_its_titles(tmp_path: Path) -> 
         save(store, "key", (2, 5))
     connection = sqlite3.connect(path)
     connection.execute("DROP TABLE IF EXISTS outline_failures")
+    connection.execute("DROP TABLE IF EXISTS drafts")
+    connection.execute("DROP TABLE IF EXISTS scores")
     connection.execute("PRAGMA user_version = 6")
     connection.commit()
     connection.close()
