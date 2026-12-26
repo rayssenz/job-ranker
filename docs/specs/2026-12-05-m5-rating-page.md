@@ -64,11 +64,11 @@ A skipped posting is stored nowhere. It is set aside until the dashboard is star
 
 ## Storage
 
-The schema version rises from 4 to 5. A new table `labels` holds the ratings. A database of version 4 is upgraded in place when it is opened, as in decision record 0008, and keeps every row.
+The schema version rises from 4 to 7. The new table `labels` holds the ratings, and `outlines` holds which lines of a text a small model named as section titles, and `outline_failures` counts the calls for them that failed. A database of version 4, 5 or 6 is upgraded in place when it is opened, as in decision record 0008, and keeps every row.
 
 After each rating, all ratings are written to `labels.jsonl` in the folder of the database, one JSON object per line. The file is written whole and then moved into place. It is a second copy of work done by hand, and it is not committed.
 
-A rating is never removed, and its number and text never change. When the file holds a rating that the database does not, the database was lost or replaced. The file is then kept under a name with the time in it, and a new file is started. Reading ratings back from the file into a database is not part of this milestone.
+A rating is never removed, and its number and text never change. When the file holds a rating that the database does not, the database was lost or replaced. The file is then kept under a name with the time in it, and a new file is started. `jobrank labels-restore` puts the ratings from a copy back into a database that lost them. A rating is put back only when a posting with exactly the rated text is stored.
 
 A rating takes the write lock of the database before it reads, so two requests for one job at the same moment give one rating. The file is written under the same lock, one request at a time.
 
@@ -100,7 +100,7 @@ The ratings and the snapshots stay in the database and in `labels.jsonl`, both u
 8. A skip stores nothing and shows another posting.
 9. A page request stores no rating and changes none.
 10. Every rating is in `labels.jsonl` beside the database after it was given.
-11. A version 4 database opens, is upgraded to version 5 and keeps every row.
+11. A database of version 4, 5 or 6 opens, is upgraded to version 7 and keeps every row.
 12. In a browser, the key `4` rates the posting on the page and `B` opens it again with its rating marked.
 13. Two rated postings that are linked later count as one rating, the first one, and are in one set.
 14. A posting with the company and title of a rated one is offered, gets its own rating, and is in the set of the first.
